@@ -5,15 +5,15 @@ quarantined (kept, with the reason), never silently dropped.
     python -m pipeline.silver                  # from the latest bronze batch
     python -m pipeline.silver --batch <id>
 
-Writes (BACKEND=azure: Blob container `silver`; BACKEND=local: data/lake/silver/):
-    favorita/<version>/sales.csv.gz          date, store_nbr, family, sales, onpromotion, store_closed_day
-    favorita/<version>/stores.csv.gz         store_nbr, city, state, store_type, store_cluster
-    favorita/<version>/transactions.csv.gz   date, store_nbr, transactions
-    favorita/<version>/oil.csv.gz            every calendar day: dcoilwtico (as published), oil_price (gaps filled)
-    favorita/<version>/holidays.csv.gz       date, type, locale, locale_name, description, transferred
-    favorita/<version>/quarantine/<table>.csv.gz   rejected rows + `reason`
-    favorita/<version>/manifest.json         source bronze batch + checksums, rules, row counts in/out/quarantined
-    favorita/latest.json
+Reads the bronze layer (Cosmos `favorita_bronze`) and writes one typed document per row to
+Cosmos `favorita_silver` (BACKEND=local: data/lake/silver/), as tables:
+    sales            date, store_nbr, family, sales, onpromotion, store_closed_day   (pk sales|<store>)
+    stores           store_nbr, city, state, store_type, store_cluster
+    transactions     date, store_nbr, transactions                                   (pk transactions|<store>)
+    oil              every calendar day: dcoilwtico (as published), oil_price (gaps filled), oil_filled
+    holidays         date, type, locale, locale_name, description, transferred
+    quarantine_<t>   rejected rows, as text, + `reason`                              (pk quarantine|<t>)
+plus a manifest (source bronze batch, rules, rows in/out/quarantined, partitions) and a `latest` pointer.
 
 Silver is rebuildable: run it again on the same bronze batch and you get the same tables.
 test.csv and sample_submission.csv stay in bronze only (no sales, nothing to clean for training).
@@ -28,7 +28,6 @@ import pandas as pd
 
 from pipeline import lake
 
-PREFIX = lake.DATASET
 TABLES = ("sales", "stores", "transactions", "oil", "holidays")
 HOLIDAY_TYPES = {"Holiday", "Transfer", "Additional", "Bridge", "Event", "Work Day"}
 LOCALES = {"National", "Regional", "Local"}
@@ -168,40 +167,57 @@ def read_raw_bytes(payloads: dict[str, bytes]) -> dict[str, pd.DataFrame]:
 
 
 # ---------------------------------------------------------------- read / write the layer
-def build(batch: str = "latest") -> dict:
-    """Read one bronze batch, clean it, write a new silver version. Returns the manifest."""
-    from pipeline.bronze import PREFIX as BRONZE_PREFIX
+def bronze_frames(batch: str) -> dict[str, pd.DataFrame]:
+    """Source tables of one bronze batch, as text with empty cells as missing (what clean() expects)."""
+    from pipeline import bronze
 
-    batch = lake.latest("bronze", BRONZE_PREFIX) if batch == "latest" else batch
-    bronze_manifest = lake.get_json("bronze", f"{BRONZE_PREFIX}/{batch}/manifest.json")
     names = ["train.csv", "stores.csv", "transactions.csv", "oil.csv", "holidays_events.csv"]
-    payloads = {}
-    for n in names:
-        data = lake.get("bronze", f"{BRONZE_PREFIX}/{batch}/{n}")
-        if lake.sha256(data) != bronze_manifest["files"][n]["sha256"]:
-            raise ValueError(f"bronze {batch}/{n} does not match its manifest checksum")
-        payloads[n] = data
-    tables, quarantine, counts = clean(read_raw_bytes(payloads))
+    return {n: bronze.read(batch, n).replace("", np.nan) for n in names}
+
+
+def partition_key(table: str, df: pd.DataFrame) -> pd.Series:
+    if table in ("sales", "transactions"):
+        return table + "|" + df["store_nbr"].astype(str)
+    if table.startswith("quarantine_"):
+        return pd.Series("quarantine|" + table.removeprefix("quarantine_"), index=df.index)
+    return pd.Series(table, index=df.index)
+
+
+def build(batch: str = "latest", progress: bool = False) -> dict:
+    """Read one bronze batch from the bronze layer, clean it, write a new silver version. Returns the manifest."""
+    batch = lake.latest("bronze") if batch == "latest" else batch
+    bronze_manifest = lake.get_manifest("bronze", batch)
+    tables, quarantine, counts = clean(bronze_frames(batch))
 
     version = lake.now_version()
-    files = {}
+    stored = {}
     for t, df in tables.items():
-        loc, digest, rows = lake.put_csv("silver", f"{PREFIX}/{version}/{t}.csv.gz", df, date_format="%Y-%m-%d")
-        files[t] = {"rows": rows, "sha256": digest}
+        res = lake.write_table("silver", version, t, df, partition_key(t, df), progress=progress)
+        stored[t] = {"rows": res["rows"], "partitions": res["partitions"]}
     for t, df in quarantine.items():
-        lake.put_csv("silver", f"{PREFIX}/{version}/quarantine/{t}.csv.gz", df)
+        name = f"quarantine_{t}"
+        if len(df):
+            res = lake.write_table("silver", version, name, df, partition_key(name, df))
+        else:
+            res = {"rows": 0, "partitions": []}
+        stored[name] = {"rows": res["rows"], "partitions": res["partitions"]}
+    sales = tables["sales"]
     manifest = {
         "layer": "silver",
         "version": version,
         "created_at": lake.now_iso(),
-        "source": {"bronze_batch": batch,
-                   "files": {n: bronze_manifest["files"][n]["sha256"] for n in names}},
+        "source": {"bronze_batch": batch, "bronze_scope": bronze_manifest.get("scope"),
+                   "train_csv_rows_in_file": bronze_manifest["files"]["train.csv"]["rows"]},
+        "stored_in": lake.where("silver"),
         "rules": RULES,
         "tables": counts,
-        "files": files,
+        "stored": stored,
+        # source rows per family (re-inserted closed days excluded), for gold's build report
+        "sales_source_rows_by_family": {str(k): int(v) for k, v in
+                                        sales[sales.store_closed_day == 0].family.value_counts().items()},
     }
-    lake.put_json("silver", f"{PREFIX}/{version}/manifest.json", manifest)
-    lake.set_latest("silver", PREFIX, {"version": version, "bronze_batch": batch, "created_at": manifest["created_at"]})
+    lake.put_manifest("silver", version, manifest)
+    lake.set_latest("silver", {"version": version, "bronze_batch": batch, "created_at": manifest["created_at"]})
     return manifest
 
 
@@ -210,22 +226,51 @@ DTYPES = {
               "store_closed_day": "int8"},
     "stores": {"store_nbr": "int16", "store_cluster": "int16"},
     "transactions": {"store_nbr": "int16", "transactions": "int32"},
-    "oil": {"oil_filled": "int8"},
-    "holidays": {},
+    "oil": {"dcoilwtico": "float64", "oil_price": "float64", "oil_filled": "int8"},
+    "holidays": {"transferred": "bool"},
 }
+SORT = {"sales": ["store_nbr", "family", "date"], "stores": ["store_nbr"], "transactions": ["date", "store_nbr"],
+        "oil": ["date"], "holidays": ["date", "type", "locale", "locale_name", "description"]}
 
 
-def read(version: str = "latest") -> tuple[dict[str, pd.DataFrame], dict]:
-    """Load every silver table of one version, typed. Returns (tables, manifest)."""
-    version = lake.latest("silver", PREFIX) if version == "latest" else version
-    manifest = lake.get_json("silver", f"{PREFIX}/{version}/manifest.json")
+def read(version: str = "latest", families: list[str] | None = None, min_date: str | None = None
+         ) -> tuple[dict[str, pd.DataFrame], dict]:
+    """Load the silver tables of one version from the silver layer, typed and sorted.
+
+    families / min_date filter the sales table at the source (a Cosmos query), so training reads
+    only the rows it needs instead of all 3 million.
+    """
+    version = lake.latest("silver") if version == "latest" else version
+    manifest = lake.get_manifest("silver", version)
     tables = {}
     for t in TABLES:
-        data = lake.get("silver", f"{PREFIX}/{version}/{t}.csv.gz")
-        if lake.sha256(data) != manifest["files"][t]["sha256"]:
-            raise ValueError(f"silver {version}/{t} does not match its manifest checksum")
-        dates = ["date"] if t != "stores" else []
-        tables[t] = pd.read_csv(io.BytesIO(data), compression="gzip", dtype=DTYPES[t], parse_dates=dates)
+        where_sql, params, local_filter = "", None, None
+        filtered = t == "sales" and bool(families or min_date)
+        if filtered:
+            clauses, params = [], []
+            if families:
+                clauses.append("ARRAY_CONTAINS(@fams, c.family)")
+                params.append({"name": "@fams", "value": list(families)})
+            if min_date:
+                clauses.append("c.date >= @d")
+                params.append({"name": "@d", "value": str(min_date)[:10]})
+            where_sql = " AND " + " AND ".join(clauses)
+
+            def local_filter(df, fams=families, d=min_date):
+                keep = pd.Series(True, index=df.index)
+                if fams:
+                    keep &= df.family.isin(fams)
+                if d:
+                    keep &= df.date.astype(str) >= str(d)[:10]
+                return keep
+        df = lake.read_table("silver", version, t, manifest["stored"][t]["partitions"], where_sql=where_sql,
+                             params=params, local_filter=local_filter)
+        if not filtered and len(df) != manifest["stored"][t]["rows"]:
+            raise ValueError(f"silver {version}/{t}: expected {manifest['stored'][t]['rows']} rows, read {len(df)}")
+        if "date" in df.columns:
+            df["date"] = pd.to_datetime(df["date"])
+        df = df.astype(DTYPES[t]) if len(df) else df
+        tables[t] = df.sort_values(SORT[t]).reset_index(drop=True)
     return tables, manifest
 
 
@@ -233,9 +278,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Build the silver layer from a bronze batch.")
     ap.add_argument("--batch", default="latest")
     args = ap.parse_args()
-    m = build(args.batch)
-    print(f"silver {m['version']} (from bronze {m['source']['bronze_batch']}) -> "
-          f"{lake.where('silver', f'{PREFIX}/{m['version']}/')}")
+    m = build(args.batch, progress=True)
+    print(f"silver {m['version']} (from bronze {m['source']['bronze_batch']}) -> {m['stored_in']}")
     for t, c in m["tables"].items():
         extra = f"  +{c['rows_reinserted_closed_days']:,} closed-day rows" if "rows_reinserted_closed_days" in c else ""
         print(f"  {t:13} {c['rows_in']:>10,} in  {c['rows_out']:>10,} out  {c['quarantined']:>5,} quarantined{extra}")

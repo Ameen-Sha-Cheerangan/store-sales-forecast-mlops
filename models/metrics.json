@@ -1,27 +1,27 @@
 {
   "evaluated_on": "test",
   "model": {
-    "mae": 180.69765657655157,
-    "rmse": 426.10047910888716,
-    "r2": 0.9562222093168089,
-    "wape": 0.12401145149866348
+    "mae": 499.1702366467124,
+    "rmse": 785.4599562421309,
+    "r2": 0.914708865332968,
+    "wape": 0.12067396297226411
   },
   "baseline": {
     "name": "DummyRegressor(strategy='median')",
-    "constant_prediction": 610.7270000000001,
-    "mae": 1162.5174835119049,
-    "rmse": 2205.379883827995,
-    "r2": -0.17272616015930975,
-    "wape": 0.7978270623659693
+    "constant_prediction": 3141.5,
+    "mae": 1882.6170501182035,
+    "rmse": 2867.663353889662,
+    "r2": -0.13687345687071661,
+    "wape": 0.4551210058577787
   },
   "reference_7day": {
     "name": "7-day mean (sales_roll7_lag16), for reference only, not the gate",
-    "mae": 345.24865422619047,
-    "rmse": 732.5025941201817,
-    "r2": 0.8706256652953105,
-    "wape": 0.23694157162692261
+    "mae": 887.2671528959811,
+    "rmse": 1356.6515909869847,
+    "r2": 0.7455558613799194,
+    "wape": 0.21449604903197508
   },
-  "mae_improvement_pct": 84.46,
+  "mae_improvement_pct": 73.49,
   "beats_baseline_mae": true,
   "gate": {
     "rule": "test MAE < baseline test MAE and improvement >= min_improvement_pct",
@@ -30,30 +30,30 @@
   },
   "validation_scores": {
     "model": {
-      "mae": 232.4635781054227,
-      "rmse": 612.8204960139518,
-      "r2": 0.9225733581549218,
-      "wape": 0.15293607904807754
+      "mae": 570.5694509951503,
+      "rmse": 1052.04156551246,
+      "r2": 0.8714273947388027,
+      "wape": 0.13654464811837758
     },
     "baseline": {
-      "mae": 1221.4953725483394,
-      "rmse": 2382.6813392417216,
-      "r2": -0.17045787080270713,
-      "wape": 0.803612825610878
+      "mae": 1962.3661435681772,
+      "rmse": 3111.902334624037,
+      "r2": -0.12495347924140976,
+      "wape": 0.469619595100285
     },
     "reference_7day": {
-      "mae": 376.40101975045445,
-      "rmse": 869.7198517150928,
-      "r2": 0.8440509887184593,
-      "wape": 0.24763146373074635
+      "mae": 1083.8270648327725,
+      "rmse": 1746.3938452516,
+      "r2": 0.6457033624939541,
+      "wape": 0.2593738324592194
     }
   },
   "model_selection": {
     "rule": "number of trees with the lowest validation MAE (units)",
     "max_trees_searched": 800,
-    "selected_trees": 89,
-    "validation_mae_at_selected": 232.46,
-    "validation_mae_at_max": 236.89
+    "selected_trees": 218,
+    "validation_mae_at_selected": 570.57,
+    "validation_mae_at_max": 579.47
   },
   "split_fractions": {
     "train": 0.7,
@@ -61,24 +61,24 @@
     "test": 0.1
   },
   "train": {
-    "start": "2016-01-31",
-    "end": "2017-02-27",
-    "rows": 208820,
-    "dates": 394
+    "start": "2016-05-04",
+    "end": "2017-03-27",
+    "rows": 34768,
+    "dates": 328
   },
   "validation": {
-    "start": "2017-02-28",
-    "end": "2017-06-20",
-    "rows": 60510,
-    "dates": 113
+    "start": "2017-03-28",
+    "end": "2017-06-29",
+    "rows": 10106,
+    "dates": 94
   },
   "test": {
-    "start": "2017-06-21",
+    "start": "2017-06-30",
     "end": "2017-08-15",
-    "rows": 30240,
-    "dates": 56
+    "rows": 5076,
+    "dates": 47
   },
-  "trained_at": "2026-12-02T09:57:36Z",
+  "trained_at": "2026-12-02T11:06:14Z",
   "target": "sales",
   "target_transform": "log1p (predictions returned in units, clipped at 0)",
   "features": {
@@ -117,18 +117,18 @@
     ]
   },
   "estimator": "HistGradientBoostingRegressor",
-  "n_iter": 89,
-  "fit_seconds": 36.0,
+  "n_iter": 218,
+  "fit_seconds": 12.9,
   "sklearn_version": "1.9.1",
   "lineage": {
-    "bronze_batch": "20261202T095446Z",
-    "silver_version": "20261202T095520Z",
-    "gold_features_version": "20261202T095650Z",
-    "gold_features_sha256": "119a4552c9dde8695b5b42a354ace194a1caf3979b006d229faa2e92ef982fb1",
-    "gold_features_location": "blob:gold/favorita/features/20261202T095650Z/model_table.csv.gz",
+    "bronze_batch": "20261202T105502Z",
+    "silver_version": "20261202T105951Z",
+    "gold_features_version": "20261202T110335Z",
+    "gold_features_sha256": "8596753deb0303bb63aa42f6cfa13f658dd2dbdd4aafb9ba88ba291aa29e79c2",
+    "gold_features_location": "cosmos:day2_lab/favorita_gold (version 20261202T110335Z, table features)",
     "feature_version": "e67f6452f5c7",
-    "git_commit": "unknown (not a git repository yet)",
-    "model_sha256": "12567c72379bf96e905b3602f5bbfd92d271c2e6fac7701a2e8a550f3f2c2423"
+    "git_commit": "2245019564f065694c87357273dcc81610be4e17",
+    "model_sha256": "a4dd512d3345da42470c7fb4cf1ad7ef52c728b53af530bc6301d9df75008999"
   },
   "approval": "approved: quality gate passed"
 }

@@ -2,14 +2,14 @@
 Model registry on Azure Blob Storage.
 
 After `python train.py` passes the gate, publish the artifact:
-    python -m app.registry upload              # models/ -> blob container "models"
+    python -m app.registry upload              # models/ -> blob store-sales/models/<version>/
     python -m app.registry list
     python -m app.registry download            # latest -> MODEL_CACHE_DIR
 
-Layout in the `models` container:
-    store-sales/<version>/model.joblib
-    store-sales/<version>/metrics.json
-    store-sales/latest.json                    {"version": ..., "uploaded_at": ..., "mae": ...}
+Layout in the single Blob container (`store-sales`), next to the raw landing files:
+    models/<version>/model.joblib
+    models/<version>/metrics.json
+    models/latest.json                         {"version": ..., "uploaded_at": ..., "mae": ...}
 
 <version> is the training time from metrics.json, e.g. 20261202T071530Z. Uploading never
 overwrites an existing version, and a model that failed the quality gate is refused, so
@@ -28,7 +28,7 @@ FILES = ("model.joblib", "metrics.json")
 
 
 def _prefix() -> str:
-    return get_settings().model_name
+    return "models"
 
 
 def version_of(metrics: dict) -> str:
@@ -43,7 +43,7 @@ def upload(model_dir: Path) -> dict:
     from azure.core.exceptions import ResourceExistsError
     from azure.storage.blob import ContentSettings
 
-    from app.azure_clients import models_container
+    from app.azure_clients import store_container
 
     for name in FILES:
         if not (model_dir / name).exists():
@@ -53,7 +53,7 @@ def upload(model_dir: Path) -> dict:
         raise ValueError("this model failed the quality gate; it will not be published")
 
     version = version_of(metrics)
-    container = models_container()
+    container = store_container()
     meta = {"mae": f"{metrics['model']['mae']:.2f}", "baseline_mae": f"{metrics['baseline']['mae']:.2f}",
             "sklearn": metrics.get("sklearn_version", "")}
     try:
@@ -75,15 +75,15 @@ def upload(model_dir: Path) -> dict:
 def resolve_version(version: str = "latest") -> str:
     from azure.core.exceptions import ResourceNotFoundError
 
-    from app.azure_clients import models_container
+    from app.azure_clients import store_container
 
     if version != "latest":
         return version
     try:
-        data = models_container().download_blob(f"{_prefix()}/latest.json").readall()
+        data = store_container().download_blob(f"{_prefix()}/latest.json").readall()
     except ResourceNotFoundError:
         raise FileNotFoundError(
-            f"no model in blob container {get_settings().blob_models_container!r} - "
+            f"no model in blob container {get_settings().blob_container!r} - "
             "run `python train.py` then `python -m app.registry upload`"
         )
     return json.loads(data)["version"]
@@ -93,14 +93,14 @@ def download(version: str = "latest", dest: Path | None = None) -> tuple[str, Pa
     """Download one version into dest/<version>/. Returns (version, folder). Reuses a complete earlier download."""
     from azure.core.exceptions import ResourceNotFoundError
 
-    from app.azure_clients import models_container
+    from app.azure_clients import store_container
 
     version = resolve_version(version)
     folder = (dest or get_settings().model_cache_dir) / version
     if all((folder / name).exists() for name in FILES):
         return version, folder
     folder.mkdir(parents=True, exist_ok=True)
-    container = models_container()
+    container = store_container()
     for name in FILES:
         try:
             data = container.download_blob(f"{_prefix()}/{version}/{name}").readall()
@@ -113,10 +113,10 @@ def download(version: str = "latest", dest: Path | None = None) -> tuple[str, Pa
 
 
 def list_versions() -> list[dict]:
-    from app.azure_clients import models_container
+    from app.azure_clients import store_container
 
     rows = {}
-    for b in models_container().list_blobs(name_starts_with=f"{_prefix()}/", include=["metadata"]):
+    for b in store_container().list_blobs(name_starts_with=f"{_prefix()}/", include=["metadata"]):
         parts = b.name.split("/")
         if len(parts) == 3 and parts[2] == "metrics.json":
             rows[parts[1]] = {"version": parts[1], "mae": (b.metadata or {}).get("mae"),
@@ -139,7 +139,7 @@ def main() -> int:
         if args.cmd == "upload":
             p = upload(args.dir)
             print(f"uploaded version {p['version']} (MAE {p['mae']:.1f}) to blob container "
-                  f"{s.blob_models_container!r} as {s.model_name}/{p['version']}/; latest.json updated")
+                  f"{s.blob_container!r} as models/{p["version"]}/; models/latest.json updated")
         elif args.cmd == "list":
             latest = None
             try:
@@ -148,7 +148,7 @@ def main() -> int:
                 pass
             rows = list_versions()
             if not rows:
-                print(f"no models in blob container {s.blob_models_container!r}")
+                print(f"no models in blob container {s.blob_container!r}")
             for r in rows:
                 mark = "  <- latest" if r["version"] == latest else ""
                 print(f"{r['version']}  MAE {r['mae']}  uploaded {r['uploaded']}{mark}")

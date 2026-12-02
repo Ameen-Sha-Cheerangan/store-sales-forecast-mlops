@@ -75,5 +75,5 @@ def load_configured_model(settings) -> LoadedModel:
         raise ModelLoadError(str(e))
     except Exception as e:   # storage unreachable, bad credentials, ...
         raise ModelLoadError(f"could not download the model from Azure Blob Storage: {str(e).splitlines()[0]}")
-    source = f"blob:{settings.blob_models_container}/{settings.model_name}/{version}"
+    source = f"blob:{settings.blob_container}/models/{version}"
     return load_model(folder / "model.joblib", folder / "metrics.json", version=version, source=source)

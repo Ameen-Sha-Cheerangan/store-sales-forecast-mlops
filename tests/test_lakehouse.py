@@ -1,15 +1,15 @@
 """
-LAKEHOUSE: bronze checks, silver rules and quarantine, versioning and checksums.
+LAKEHOUSE: raw landing, bronze checks, silver rules and quarantine, gold integrity, immutability.
 
-Runs with BACKEND=local against a throwaway lake folder, on small synthetic source files,
-so it needs neither Azure nor the 120 MB Kaggle data. (The same code against Blob Storage
-is covered in tests/test_azure.py.)
+Runs with BACKEND=local against a throwaway folder, on small synthetic source files, so it needs
+neither Azure nor the 120 MB Kaggle data. The same code against Blob Storage + Cosmos DB is
+covered in tests/test_azure.py.
 """
 
 import pandas as pd
 import pytest
 
-from pipeline import bronze, lake, silver
+from pipeline import bronze, gold, lake, silver
 
 HEADERS = bronze.EXPECTED_COLUMNS
 
@@ -61,18 +61,51 @@ def write_raw(folder, files):
     return folder
 
 
+def ingest(tmp, rows=GOOD_SALES):
+    # The synthetic rows are from 2013, before the project's scope, so load them unscoped.
+    return bronze.ingest(write_raw(tmp / "raw", raw_files(rows)), scoped=False)
+
+
 # ---------------------------------------------------------------
-# bronze
+# raw landing + bronze
 # ---------------------------------------------------------------
-def test_bronze_copies_files_unchanged_with_metadata(local_lake):
-    raw = write_raw(local_lake / "raw", raw_files(GOOD_SALES))
-    m = bronze.ingest(raw)
+def test_raw_files_land_unchanged(local_lake):
+    m = ingest(local_lake)
     assert set(m["files"]) == set(HEADERS) and len(HEADERS) == 7
-    stored = lake.get("bronze", f"favorita/{m['batch_id']}/train.csv")
-    assert stored == (raw / "train.csv").read_bytes()                     # unchanged bytes
-    assert m["files"]["train.csv"]["sha256"] == lake.sha256(stored)
-    assert m["files"]["train.csv"]["rows"] == len(GOOD_SALES)
-    assert lake.latest("bronze", "favorita") == m["batch_id"]
+    landed = lake.get_raw(m["batch_id"], "train.csv")
+    assert landed == (local_lake / "raw" / "train.csv").read_bytes()
+    assert m["files"]["train.csv"]["sha256"] == lake.sha256(landed)
+
+
+def test_bronze_rows_keep_raw_values(local_lake):
+    m = ingest(local_lake)
+    rows = bronze.read(m["batch_id"], "train.csv")
+    assert list(rows.columns) == HEADERS["train.csv"]
+    assert rows.iloc[0].tolist() == GOOD_SALES[0].split(",")          # text, exactly as in the file
+    oil = bronze.read(m["batch_id"], "oil.csv")
+    assert oil.dcoilwtico.tolist() == ["98.0", "", "99.5"]           # the empty cell stays empty
+    assert m["files"]["train.csv"]["rows_loaded"] == len(GOOD_SALES)
+    assert lake.latest("bronze") == m["batch_id"]
+
+
+def test_bronze_loads_only_the_project_scope(local_lake):
+    """Blob keeps the complete file; Cosmos bronze gets the model families from HISTORY_START."""
+    from pipeline.scope import MODEL_FAMILIES
+
+    fam = MODEL_FAMILIES[0]
+    start = bronze.HISTORY_START
+    day_before = (pd.Timestamp(start) - pd.Timedelta(days=1)).date().isoformat()
+    rows = [f"1,{start},1,{fam},5,0", f"2,{day_before},1,{fam},5,0", f"3,{start},1,BOOKS,1,0"]
+    files = raw_files(rows)
+    files["test.csv"] = ",".join(HEADERS["test.csv"]) + f"\n10,2017-08-16,1,{fam},0\n11,2017-08-16,1,BOOKS,0\n"
+    files["sample_submission.csv"] = "id,sales\n10,0.0\n11,0.0\n"
+    m = bronze.ingest(write_raw(local_lake / "raw", files))
+    assert lake.get_raw(m["batch_id"], "train.csv") == (local_lake / "raw" / "train.csv").read_bytes()  # complete
+    kept = bronze.read(m["batch_id"], "train.csv")
+    assert kept.id.tolist() == ["1"]                                                  # in scope only
+    assert m["files"]["train.csv"]["rows"] == 3 and m["files"]["train.csv"]["rows_loaded"] == 1
+    assert bronze.read(m["batch_id"], "sample_submission.csv").id.tolist() == ["10"]
+    assert len(bronze.read(m["batch_id"], "stores.csv")) == 2                         # small tables in full
 
 
 def test_bronze_refuses_wrong_schema(local_lake):
@@ -93,18 +126,19 @@ def test_bronze_refuses_missing_file(local_lake):
 # silver
 # ---------------------------------------------------------------
 def test_silver_quarantines_bad_rows_with_reasons(local_lake):
-    bronze.ingest(write_raw(local_lake / "raw", raw_files(GOOD_SALES + BAD_SALES)))
+    ingest(local_lake, GOOD_SALES + BAD_SALES)
     m = silver.build()
-    q = lake.get_csv("silver", f"favorita/{m['version']}/quarantine/sales.csv.gz")
+    q = lake.read_table("silver", m["version"], "quarantine_sales", m["stored"]["quarantine_sales"]["partitions"])
     assert sorted(q.reason) == sorted(["sales not a number >= 0", "invalid date", "unknown store_nbr",
                                        "sales not a number >= 0", "duplicate date+store+family"])
     assert m["tables"]["sales"]["quarantined"] == len(BAD_SALES)
-    tq = lake.get_csv("silver", f"favorita/{m['version']}/quarantine/transactions.csv.gz")
+    tq = lake.read_table("silver", m["version"], "quarantine_transactions",
+                         m["stored"]["quarantine_transactions"]["partitions"])
     assert list(tq.reason) == ["unknown store_nbr"]
 
 
 def test_silver_types_and_reinserts_closed_days(local_lake):
-    bronze.ingest(write_raw(local_lake / "raw", raw_files(GOOD_SALES)))
+    ingest(local_lake)
     silver.build()
     tables, manifest = silver.read()
     sales = tables["sales"]
@@ -112,10 +146,18 @@ def test_silver_types_and_reinserts_closed_days(local_lake):
     dec25 = sales[sales.date == "2013-12-25"]
     assert len(dec25) == 2 and (dec25.store_closed_day == 1).all() and (dec25.sales == 0).all()
     assert manifest["tables"]["sales"]["rows_reinserted_closed_days"] == 2
+    assert manifest["sales_source_rows_by_family"] == {"DAIRY": 4}
+
+
+def test_silver_filtered_read(local_lake):
+    ingest(local_lake)
+    silver.build()
+    tables, _ = silver.read(families=["DAIRY"], min_date="2013-12-25")
+    assert tables["sales"].date.min() == pd.Timestamp("2013-12-25") and len(tables["sales"]) == 4
 
 
 def test_silver_fills_oil_gaps_but_keeps_the_published_value(local_lake):
-    bronze.ingest(write_raw(local_lake / "raw", raw_files(GOOD_SALES)))
+    ingest(local_lake)
     silver.build()
     oil = silver.read()[0]["oil"].set_index("date")
     assert len(oil) == 5                                   # Dec 23..27, every calendar day
@@ -124,21 +166,51 @@ def test_silver_fills_oil_gaps_but_keeps_the_published_value(local_lake):
 
 
 def test_silver_records_lineage_to_bronze(local_lake):
-    b = bronze.ingest(write_raw(local_lake / "raw", raw_files(GOOD_SALES)))
+    b = ingest(local_lake)
     m = silver.build()
     assert m["source"]["bronze_batch"] == b["batch_id"]
-    assert m["source"]["files"]["train.csv"] == b["files"]["train.csv"]["sha256"]
 
 
-def test_silver_detects_tampering(local_lake):
-    bronze.ingest(write_raw(local_lake / "raw", raw_files(GOOD_SALES)))
+def test_silver_detects_missing_rows(local_lake):
+    ingest(local_lake)
     m = silver.build()
-    lake.put("silver", f"favorita/{m['version']}/sales.csv.gz", b"tampered", overwrite=True)
-    with pytest.raises(ValueError, match="checksum"):
+    path = local_lake / "lake" / "silver" / m["version"] / "stores.csv.gz"
+    pd.read_csv(path).head(1).to_csv(path, index=False, compression="gzip")    # lose a row
+    with pytest.raises(ValueError, match="expected 2 rows"):
         silver.read()
 
 
-def test_layers_are_immutable(local_lake):
-    lake.put("bronze", "favorita/x/file.csv", b"a")
+# ---------------------------------------------------------------
+# gold integrity + immutability
+# ---------------------------------------------------------------
+def small_features():
+    return pd.DataFrame({"date": pd.to_datetime(["2017-01-02", "2017-01-01", "2017-01-01"]),
+                         "store_nbr": [1, 1, 2], "family": ["DAIRY", "DAIRY", "DAIRY"],
+                         "sales": [10.12346, 12.0, 7.5], "split": ["train", "train", "test"]})
+
+
+def test_gold_roundtrip_is_ordered_rounded_and_checksummed(local_lake):
+    w = gold.write(small_features(), {"rows_final": 3}, {"silver_version": "s1"})
+    df, manifest = gold.read(w["version"])
+    assert list(df.date.dt.day) == [1, 2, 1]                        # store, family, date order
+    assert df.sales.iloc[0] == 12.0 and df.sales.iloc[1] == 10.1235  # 4 decimals, like the CSV copy
+    assert manifest["lineage"] == {"silver_version": "s1"} and manifest["sha256"] == w["sha256"]
+
+
+def test_gold_detects_changed_content(local_lake):
+    w = gold.write(small_features(), {}, {})
+    path = local_lake / "lake" / "gold" / w["version"] / "features.csv.gz"
+    df = pd.read_csv(path)
+    df.loc[0, "sales"] = 999
+    df.to_csv(path, index=False, compression="gzip")
+    with pytest.raises(ValueError, match="sha256"):
+        gold.read(w["version"])
+
+
+def test_versions_and_raw_files_are_immutable(local_lake):
+    lake.put_manifest("silver", "v1", {"a": 1})
     with pytest.raises(FileExistsError):
-        lake.put("bronze", "favorita/x/file.csv", b"b")
+        lake.put_manifest("silver", "v1", {"a": 2})
+    lake.put_raw("b1", "x.csv", b"a")
+    with pytest.raises(FileExistsError):
+        lake.put_raw("b1", "x.csv", b"b")

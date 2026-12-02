@@ -3,29 +3,22 @@
 Change the values here; build_dataset.py, the API and the tests all read them.
 """
 
-# Product families the model forecasts: the top 10 families by total sales
-# (93% of all sales, see analysis/out/family_profile.csv), all sold daily in every
-# store with under 3% zero days. Any family not listed is excluded.
+# Product families the model forecasts: the top 2 families by total sales (GROCERY I and
+# BEVERAGES, 52% of all sales, see analysis/out/family_profile.csv), sold daily in every
+# store. Kept small on purpose: the medallion layers live in the Cosmos DB emulator, which
+# writes ~330 documents/s, so the dataset is ~50k rows. Any family not listed is excluded.
 MODEL_FAMILIES = (
     "GROCERY I",
     "BEVERAGES",
-    "PRODUCE",
-    "CLEANING",
-    "DAIRY",
-    "BREAD/BAKERY",
-    "POULTRY",
-    "MEATS",
-    "PERSONAL CARE",
-    "DELI",
 )
 
-# Upper limit on modelling rows (course requirement: ~3 lakh). If the window holds
-# more rows than this, the earliest dates are trimmed so the most recent data is kept.
-ROW_BUDGET = 300_000
+# Upper limit on modelling rows (~50k). If the window holds more rows than this, the earliest
+# dates are trimmed so the most recent data is kept.
+ROW_BUDGET = 50_000
 
-# Earliest date for training rows. 2013 is skipped (several families were not recorded yet);
-# history before this date is still used for lag features.
-TRAIN_START = "2016-01-01"
+# Earliest date for training rows (gives ~15 months: 2016-05 -> 2017-08, enough for a full year
+# of weekly, payday and holiday patterns). Earlier history is still used for lag features.
+TRAIN_START = "2016-05-01"
 
 # Forecast horizon in days (Kaggle test = 16 days). Every lag/rolling feature is
 # shifted by at least this much so it is known at prediction time.
