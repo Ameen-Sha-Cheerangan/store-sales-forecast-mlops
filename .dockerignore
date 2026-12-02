@@ -1,0 +1,11 @@
+# Allowlist: ignore everything, then let in only what the image needs.
+# This keeps data, .env, users.json and other secrets out of the build context.
+*
+!requirements.txt
+!app/
+!pipeline/__init__.py
+!pipeline/scope.py
+!pipeline/features.py
+!models/model.joblib
+!models/metrics.json
+**/__pycache__

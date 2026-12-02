@@ -1,0 +1,14 @@
+# Runtime (pinned: model.joblib must be loaded with the same scikit-learn it was trained with)
+fastapi==0.165.0
+uvicorn[standard]==0.55.0
+pydantic==2.14.4
+python-multipart==0.0.34
+scikit-learn==1.9.1
+scipy==1.18.1
+pandas==3.1.0
+numpy==2.5.4
+joblib==1.6.0
+# Azure (BACKEND=azure): model registry in Blob Storage, users + prediction log in Cosmos DB
+azure-storage-blob==12.31.1
+azure-cosmos==4.17.1
+azure-core==1.41.0

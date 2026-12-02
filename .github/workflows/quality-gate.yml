@@ -1,0 +1,95 @@
+# Quality gate for the store sales model (deck slides 21-24).
+# Every pull request to main runs the same checks in a clean runner:
+#   1. quality-gate: data, model (retrain on the sample + baseline gate), API/RBAC tests
+#   2. docker-build: only if (1) passes; builds the image and tests the running container
+# Mark "docker-build" as a required check in the branch rule so a red run blocks the merge.
+name: quality-gate
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.15"
+  # The model must beat DummyRegressor(median) MAE by at least this many percent.
+  # Red-run demo: set it to 99 and push; the model tests fail and the merge is blocked.
+  GATE_MIN_IMPROVEMENT_PCT: "0"
+  # The runner has no Azure emulators: tests use BACKEND=local (users.json, models/ folder).
+  # The Azure path is tested locally with `pytest -m azure` against Day 2's emulators.
+  BACKEND: local
+
+jobs:
+  quality-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Run data, model and API tests
+        run: |
+          mkdir -p evidence
+          pytest --junitxml=evidence/junit-quality-gate.xml 2>&1 | tee evidence/pytest-quality-gate.txt
+          exit ${PIPESTATUS[0]}
+
+      - name: Retrain on the sample and record metrics
+        if: always()
+        run: python train.py --data tests/data/sample_model_table.csv.gz --out evidence/sample-model 2>&1 | tee evidence/train-sample.txt
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quality-gate-evidence
+          path: |
+            evidence/*.xml
+            evidence/*.txt
+            evidence/sample-model/metrics.json
+            models/metrics.json
+
+  docker-build:
+    needs: quality-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Build the image and test the running container
+        run: |
+          mkdir -p evidence
+          pytest -m docker --junitxml=evidence/junit-docker.xml 2>&1 | tee evidence/pytest-docker.txt
+          exit ${PIPESTATUS[0]}
+
+      - name: Record image details
+        if: always()
+        run: docker image ls store-sales-api:test | tee evidence/docker-image.txt
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: docker-evidence
+          path: evidence/
