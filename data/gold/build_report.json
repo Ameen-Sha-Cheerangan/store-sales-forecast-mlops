@@ -1,0 +1,111 @@
+{
+  "model_families": [
+    "GROCERY I",
+    "BEVERAGES",
+    "PRODUCE",
+    "CLEANING",
+    "DAIRY",
+    "BREAD/BAKERY",
+    "POULTRY",
+    "MEATS",
+    "PERSONAL CARE",
+    "DELI"
+  ],
+  "row_budget": 300000,
+  "rows_raw": 3000888,
+  "rows_in_scope_families": 909360,
+  "rows_in_window": 320220,
+  "rows_dropped_pre_open": 5270,
+  "rows_dropped_dead_series": 0,
+  "dead_series": 0,
+  "rows_trimmed_for_budget": 15380,
+  "split_fractions": {
+    "train": 0.7,
+    "validation": 0.2,
+    "test": 0.1
+  },
+  "train_rows": 208820,
+  "train_dates": 394,
+  "train_start": "2016-01-31",
+  "train_end": "2017-02-27",
+  "validation_rows": 60510,
+  "validation_dates": 113,
+  "validation_start": "2017-02-28",
+  "validation_end": "2017-06-20",
+  "test_rows": 30240,
+  "test_dates": 56,
+  "test_start": "2017-06-21",
+  "test_end": "2017-08-15",
+  "rows_final": 299570,
+  "families": 10,
+  "stores": 54,
+  "null_cells": 0,
+  "columns": [
+    "date",
+    "store_nbr",
+    "family",
+    "sales",
+    "onpromotion",
+    "store_closed_day",
+    "sales_lag16",
+    "sales_lag21",
+    "sales_lag28",
+    "sales_lag35",
+    "sales_roll7_lag16",
+    "sales_roll28_lag16",
+    "sales_same_dow_mean4",
+    "day_of_week",
+    "day_of_month",
+    "month",
+    "is_weekend",
+    "is_payday",
+    "days_to_payday",
+    "oil_lag16",
+    "oil_ma28_lag16",
+    "oil_change_28d",
+    "is_national_holiday",
+    "is_national_event",
+    "is_national_workday",
+    "is_regional_holiday",
+    "is_local_holiday",
+    "is_any_holiday",
+    "city",
+    "state",
+    "store_type",
+    "store_cluster",
+    "split"
+  ],
+  "silver_tables": {
+    "sales": {
+      "source_file": "train.csv",
+      "rows_in": 3000888,
+      "rows_out": 3008016,
+      "quarantined": 0,
+      "rows_reinserted_closed_days": 7128
+    },
+    "stores": {
+      "source_file": "stores.csv",
+      "rows_in": 54,
+      "rows_out": 54,
+      "quarantined": 0
+    },
+    "transactions": {
+      "source_file": "transactions.csv",
+      "rows_in": 83488,
+      "rows_out": 83488,
+      "quarantined": 0
+    },
+    "oil": {
+      "source_file": "oil.csv",
+      "rows_in": 1218,
+      "rows_out": 1704,
+      "quarantined": 0
+    },
+    "holidays": {
+      "source_file": "holidays_events.csv",
+      "rows_in": 350,
+      "rows_out": 350,
+      "quarantined": 0
+    }
+  }
+}

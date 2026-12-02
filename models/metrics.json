@@ -1,0 +1,134 @@
+{
+  "evaluated_on": "test",
+  "model": {
+    "mae": 180.69765657655157,
+    "rmse": 426.10047910888716,
+    "r2": 0.9562222093168089,
+    "wape": 0.12401145149866348
+  },
+  "baseline": {
+    "name": "DummyRegressor(strategy='median')",
+    "constant_prediction": 610.7270000000001,
+    "mae": 1162.5174835119049,
+    "rmse": 2205.379883827995,
+    "r2": -0.17272616015930975,
+    "wape": 0.7978270623659693
+  },
+  "reference_7day": {
+    "name": "7-day mean (sales_roll7_lag16), for reference only, not the gate",
+    "mae": 345.24865422619047,
+    "rmse": 732.5025941201817,
+    "r2": 0.8706256652953105,
+    "wape": 0.23694157162692261
+  },
+  "mae_improvement_pct": 84.46,
+  "beats_baseline_mae": true,
+  "gate": {
+    "rule": "test MAE < baseline test MAE and improvement >= min_improvement_pct",
+    "min_improvement_pct": 0.0,
+    "passed": true
+  },
+  "validation_scores": {
+    "model": {
+      "mae": 232.4635781054227,
+      "rmse": 612.8204960139518,
+      "r2": 0.9225733581549218,
+      "wape": 0.15293607904807754
+    },
+    "baseline": {
+      "mae": 1221.4953725483394,
+      "rmse": 2382.6813392417216,
+      "r2": -0.17045787080270713,
+      "wape": 0.803612825610878
+    },
+    "reference_7day": {
+      "mae": 376.40101975045445,
+      "rmse": 869.7198517150928,
+      "r2": 0.8440509887184593,
+      "wape": 0.24763146373074635
+    }
+  },
+  "model_selection": {
+    "rule": "number of trees with the lowest validation MAE (units)",
+    "max_trees_searched": 800,
+    "selected_trees": 89,
+    "validation_mae_at_selected": 232.46,
+    "validation_mae_at_max": 236.89
+  },
+  "split_fractions": {
+    "train": 0.7,
+    "validation": 0.2,
+    "test": 0.1
+  },
+  "train": {
+    "start": "2016-01-31",
+    "end": "2017-02-27",
+    "rows": 208820,
+    "dates": 394
+  },
+  "validation": {
+    "start": "2017-02-28",
+    "end": "2017-06-20",
+    "rows": 60510,
+    "dates": 113
+  },
+  "test": {
+    "start": "2017-06-21",
+    "end": "2017-08-15",
+    "rows": 30240,
+    "dates": 56
+  },
+  "trained_at": "2026-12-02T09:57:36Z",
+  "target": "sales",
+  "target_transform": "log1p (predictions returned in units, clipped at 0)",
+  "features": {
+    "categorical": [
+      "store_nbr",
+      "family",
+      "city",
+      "state",
+      "store_type",
+      "store_cluster"
+    ],
+    "numeric": [
+      "onpromotion",
+      "sales_lag16",
+      "sales_lag21",
+      "sales_lag28",
+      "sales_lag35",
+      "sales_roll7_lag16",
+      "sales_roll28_lag16",
+      "sales_same_dow_mean4",
+      "day_of_week",
+      "day_of_month",
+      "month",
+      "is_weekend",
+      "is_payday",
+      "days_to_payday",
+      "oil_lag16",
+      "oil_ma28_lag16",
+      "oil_change_28d",
+      "is_national_holiday",
+      "is_national_event",
+      "is_national_workday",
+      "is_regional_holiday",
+      "is_local_holiday",
+      "is_any_holiday"
+    ]
+  },
+  "estimator": "HistGradientBoostingRegressor",
+  "n_iter": 89,
+  "fit_seconds": 36.0,
+  "sklearn_version": "1.9.1",
+  "lineage": {
+    "bronze_batch": "20261202T095446Z",
+    "silver_version": "20261202T095520Z",
+    "gold_features_version": "20261202T095650Z",
+    "gold_features_sha256": "119a4552c9dde8695b5b42a354ace194a1caf3979b006d229faa2e92ef982fb1",
+    "gold_features_location": "blob:gold/favorita/features/20261202T095650Z/model_table.csv.gz",
+    "feature_version": "e67f6452f5c7",
+    "git_commit": "unknown (not a git repository yet)",
+    "model_sha256": "12567c72379bf96e905b3602f5bbfd92d271c2e6fac7701a2e8a550f3f2c2423"
+  },
+  "approval": "approved: quality gate passed"
+}
