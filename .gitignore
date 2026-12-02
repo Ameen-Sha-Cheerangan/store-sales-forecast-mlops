@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+users.json
+temp_*/
+evidence/
+# raw Kaggle files (train.csv is over GitHub's 100 MB limit) and course material
+store-sales-time-series-forecasting/
+*.zip
+*.pptx
+data/lake/
