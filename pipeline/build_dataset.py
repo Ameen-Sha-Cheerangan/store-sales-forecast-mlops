@@ -8,7 +8,7 @@ The real pipeline runs through the lake (Blob Storage with BACKEND=azure):
 This command uses the same silver rules (pipeline/silver.py) and the same feature code
 (pipeline/feature_table.py), and writes a local copy for quick work, the CI sample and the tests:
 
-Usage (from the "day 3" folder):
+Usage (from the repository root):
     python -m pipeline.build_dataset
     python -m pipeline.build_dataset --data store-sales-time-series-forecasting --out data/features
 

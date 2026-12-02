@@ -9,7 +9,7 @@ Baseline (deck slide 12): DummyRegressor(strategy="median"), which predicts the 
 sales for every row. Every team uses the same baseline, so results are comparable. The 7-day
 average (sales_roll7_lag16) is also reported, for reference only.
 
-Usage (from the "day 3" folder):
+Usage (from the repository root):
     python train.py --from-silver --upload   # the pipeline path: model table from silver (Cosmos) -> train
                                              #   -> metrics + validation/test predictions to gold (Cosmos)
                                              #   -> model registry (Blob)

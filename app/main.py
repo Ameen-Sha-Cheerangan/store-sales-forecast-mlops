@@ -1,7 +1,7 @@
 """
 Store sales prediction API.
 
-Run (from the "day 3" folder):
+Run (from the repository root):
     BACKEND=azure (default): start Day 2's emulators, then
         python train.py --upload            # train, gate, publish model to Blob Storage
         uvicorn app.main:app --reload

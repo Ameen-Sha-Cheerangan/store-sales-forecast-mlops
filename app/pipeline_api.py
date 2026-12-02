@@ -83,13 +83,13 @@ def list_jobs(limit: int) -> list[dict]:
 
 
 # ---------------------------------------------------------------- the steps
-def step_ingest(payloads: dict[str, bytes] | None) -> dict:
+def step_ingest(payloads: dict[str, bytes] | None, all_rows: bool = False) -> dict:
     from pipeline import bronze
 
     if payloads is None:
-        m = bronze.ingest(get_settings().raw_dir)
+        m = bronze.ingest(get_settings().raw_dir, scoped=not all_rows)
     else:
-        m = bronze.ingest_files(payloads, source="api upload")
+        m = bronze.ingest_files(payloads, source="api upload", scoped=not all_rows)
     return {"bronze_batch": m["batch_id"], "landing": m["landing"],
             "rows_loaded": {n: f["rows_loaded"] for n, f in m["files"].items()}}
 
@@ -127,7 +127,7 @@ def run_job(app, job: dict, payloads: dict[str, bytes] | None) -> None:
         p = job["params"]
         result = {}
         if job["step"] in ("ingest", "run"):
-            result["ingest"] = step_ingest(payloads)
+            result["ingest"] = step_ingest(payloads, p.get("all_rows", False))
         if job["step"] in ("silver", "run"):
             batch = result["ingest"]["bronze_batch"] if "ingest" in result else p.get("batch", "latest")
             result["silver"] = step_silver(batch)
@@ -190,11 +190,12 @@ async def read_uploads(files: list[UploadFile] | None) -> dict[str, bytes] | Non
 @router.post("/pipeline/ingest", status_code=202, tags=["pipeline (admin)"])
 async def ingest(request: Request, background: BackgroundTasks,
                  files: list[UploadFile] | None = File(None, description="the 7 Kaggle CSVs; omit to use the server's raw folder"),
+                 all_rows: bool = Query(False, description="load every raw row, not just the project scope"),
                  user: dict = Depends(admin_only)):
-    """Raw CSVs -> Blob `store-sales/raw/<batch>/` -> Cosmos bronze (rows in scope, unchanged)."""
+    """Raw CSVs -> Blob `store-sales/raw/<batch>/` -> Cosmos bronze (rows in scope, or all rows, unchanged)."""
     payloads = await read_uploads(files)
     return start_job(request, background, user, "ingest",
-                     {"source": "upload" if payloads else str(get_settings().raw_dir)}, payloads)
+                     {"source": "upload" if payloads else str(get_settings().raw_dir), "all_rows": all_rows}, payloads)
 
 
 @router.post("/pipeline/silver", status_code=202, tags=["pipeline (admin)"])

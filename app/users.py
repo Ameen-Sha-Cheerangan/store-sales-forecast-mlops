@@ -3,12 +3,12 @@ User store: usernames, roles and salted PBKDF2 password hashes.
 
 BACKEND=azure  users live in Cosmos DB, in the same `users` container and document shape as
                Day 2 ({"id": username, "role", "password_hash", "created_at"}), so a user
-               created through the Day 2 API can log in to Day 3 with the same password.
+               created through the Day 2 data platform's API can log in here with the same password.
                The bootstrap admin is created in Cosmos at startup, exactly like Day 2.
 BACKEND=local  users live in a JSON file (USERS_FILE, default users.json). The bootstrap
                admin always exists, even when the file is missing.
 
-Manage users from the "day 3" folder (works with either backend):
+Manage users from the repository root (works with either backend):
     python -m app.users add alice --role viewer        (asks for the password)
     python -m app.users add bob --role analyst --password s3cret-pass
     python -m app.users list

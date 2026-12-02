@@ -4,6 +4,7 @@ one document per row with the values unchanged, plus ingestion metadata.
 
     python -m pipeline.bronze                       # ingest store-sales-time-series-forecasting/
     python -m pipeline.bronze --raw <folder>
+    python -m pipeline.bronze --all-rows            # load every raw row, not just the project scope
 
 Steps
   1. Bronze checks (the batch is refused if any fails): every file present, exactly the expected columns.
@@ -153,9 +154,11 @@ def read(batch: str, name: str) -> pd.DataFrame:
 def main() -> int:
     ap = argparse.ArgumentParser(description="Land the raw Kaggle files in Blob and load them into the bronze layer.")
     ap.add_argument("--raw", type=Path, default=PROJECT_ROOT / "store-sales-time-series-forecasting")
+    ap.add_argument("--all-rows", action="store_true",
+                    help="load every raw row into bronze (3M+ documents; hours on the local emulator)")
     args = ap.parse_args()
     try:
-        m = ingest(args.raw, progress=True)
+        m = ingest(args.raw, progress=True, scoped=not args.all_rows)
     except BronzeCheckError as e:
         print(f"BRONZE CHECK FAILED: {e}", file=sys.stderr)
         return 1

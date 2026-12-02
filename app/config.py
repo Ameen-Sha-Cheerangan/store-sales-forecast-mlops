@@ -2,7 +2,7 @@
 Settings for the prediction API.
 
 Every value comes from an environment variable (or a local .env file). Relative paths
-are resolved against the "day 3" folder, so the API works from any working directory.
+are resolved against the repository root, so the API works from any working directory.
 Secrets (JWT_SECRET, passwords, Azure keys) are never baked into the Docker image:
 pass them at run time.
 
