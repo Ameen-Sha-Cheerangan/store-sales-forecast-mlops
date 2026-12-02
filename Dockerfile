@@ -14,8 +14,9 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 
-# Only what inference needs.
-COPY pipeline/__init__.py pipeline/scope.py pipeline/features.py pipeline/
+# The API code, the pipeline it can run (POST /pipeline/*), and the trained model. No data.
+COPY pipeline/ pipeline/
+COPY train.py .
 COPY app/ app/
 COPY models/model.joblib models/metrics.json models/
 

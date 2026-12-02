@@ -60,6 +60,7 @@ class Settings:
     storage_connection_string: str
     blob_container: str        # the one Blob container: raw/<batch>/ (landing) + models/<version>/ (registry)
     lake_dir: Path             # BACKEND=local: folder standing in for the blob container and the layers
+    raw_dir: Path              # server-side folder with the 7 Kaggle CSVs (POST /pipeline/ingest without uploads)
     model_version: str         # "latest" or a specific version
     model_cache_dir: Path      # where the downloaded artifact is kept
     # Cosmos DB (BACKEND=azure)
@@ -71,6 +72,7 @@ class Settings:
     cosmos_bronze_container: str
     cosmos_silver_container: str
     cosmos_gold_container: str
+    cosmos_jobs_container: str
     # Auth / RBAC (same scheme as Day 2)
     users_file: Path
     jwt_secret: str
@@ -98,6 +100,7 @@ def get_settings() -> Settings:
         storage_connection_string=env("AZURE_STORAGE_CONNECTION_STRING", AZURITE_CONNECTION_STRING),
         blob_container=env("BLOB_CONTAINER", "store-sales"),
         lake_dir=_path(env("LAKE_DIR", "data/lake")),
+        raw_dir=_path(env("RAW_DIR", "store-sales-time-series-forecasting")),
         model_version=env("MODEL_VERSION", "latest"),
         model_cache_dir=Path(env("MODEL_CACHE_DIR", str(Path(tempfile.gettempdir()) / "store-sales-model"))),
         cosmos_endpoint=env("COSMOS_ENDPOINT", "http://localhost:8081"),
@@ -110,6 +113,7 @@ def get_settings() -> Settings:
         cosmos_bronze_container=env("COSMOS_BRONZE_CONTAINER", "favorita_bronze"),
         cosmos_silver_container=env("COSMOS_SILVER_CONTAINER", "favorita_silver"),
         cosmos_gold_container=env("COSMOS_GOLD_CONTAINER", "favorita_gold"),
+        cosmos_jobs_container=env("COSMOS_PIPELINE_JOBS_CONTAINER", "pipeline_jobs"),
         users_file=_path(env("USERS_FILE", "users.json")),
         # Dev-only defaults, same as Day 2. Set real values for anything shared.
         jwt_secret=env("JWT_SECRET", DEV_JWT_SECRET),

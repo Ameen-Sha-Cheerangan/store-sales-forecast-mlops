@@ -76,6 +76,11 @@ def layer(name: str) -> ContainerProxy:
     return cosmos_container(cid, "/pk")
 
 
+def pipeline_jobs() -> ContainerProxy:
+    """One document per pipeline job started through the API (status, params, result)."""
+    return cosmos_container(get_settings().cosmos_jobs_container, "/id")
+
+
 def reset_clients() -> None:
     """Forget cached clients (used by tests that switch settings)."""
     for f in (blob_service, blob_container, cosmos_client, cosmos_database, cosmos_container):

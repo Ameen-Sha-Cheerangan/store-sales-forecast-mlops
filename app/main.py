@@ -22,6 +22,8 @@ from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Req
 
 from app.auth import require_roles
 from app.auth import router as auth_router
+from app.pipeline_api import gold_router
+from app.pipeline_api import router as pipeline_router
 from app.config import DEV_JWT_SECRET, get_settings
 from app.model import LoadedModel, load_configured_model
 from app.schemas import PredictRequest, PredictResponse
@@ -54,7 +56,10 @@ app = FastAPI(
     title="Store Sales Forecast API",
     description=(
         "Predicts units sold for one store × product family × day, 16 days ahead "
-        "(Favorita, top 10 families). Log in at `POST /auth/token`, then call `POST /predict`. "
+        "(Favorita: GROCERY I and BEVERAGES). Log in at `POST /auth/token`, then call `POST /predict`. "
+        "Admins run the pipeline with `POST /pipeline/ingest | silver | train | run` "
+        "(raw CSV -> Blob -> Cosmos bronze -> silver -> model -> Cosmos gold); "
+        "`GET /gold/metrics` and `GET /gold/predictions` read the results. "
         "With BACKEND=azure, users come from Cosmos DB, the model from Azure Blob Storage, "
         "and every prediction is logged to Cosmos DB."
     ),
@@ -64,6 +69,8 @@ app.include_router(auth_router)
 
 allowed_to_predict = require_roles(*get_settings().predict_roles)
 admin_only = require_roles("admin")
+app.include_router(pipeline_router)
+app.include_router(gold_router(allowed_to_predict))
 
 
 def get_model(request: Request) -> LoadedModel:
