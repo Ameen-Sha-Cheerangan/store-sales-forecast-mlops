@@ -301,9 +301,9 @@ The runner has no Azure emulators, so CI uses `BACKEND=local`. The Azure path is
 1. **quality-gate:** installs the pinned packages, runs `pytest`, retrains on the sample, and uploads the evidence (JUnit XML, logs, metrics).
 2. **docker-build:** runs only if step 1 passes. It runs `pytest -m docker` and uploads its evidence.
 
-In the GitHub branch rule, make `docker-build` a required check so a red run blocks the merge.
+`main` is protected by the ruleset "main quality gate": a pull request is required, and both `quality-gate` and `docker-build` must pass before merging.
 
-**Red → green demo (slide 24):** set `GATE_MIN_IMPROVEMENT_PCT: "99"` in the workflow and push. The model tests fail ("GATE FAIL: test MAE improvement 85.2% … required ≥ 99%") and `docker-build` is skipped. Set it back to `"0"`, push, and both jobs go green. Other ways to make it red: remove a column from the sample (data test), change a request field (API test), or remove a line from `requirements.txt` (Docker test).
+**Red → green demo (slide 24):** set `GATE_MIN_IMPROVEMENT_PCT: "99"` in the workflow and push. Four model tests fail ("GATE FAIL: test MAE improvement 73.5% … required ≥ 99%") and `docker-build` is skipped. Set it back to `"0"`, push, and both jobs go green. Other ways to make it red: remove a column from the sample (data test), change a request field (API test), or remove a line from `requirements.txt` (Docker test).
 
 Commit `models/model.joblib` and `models/metrics.json`: the API tests and the Docker image use them. The raw Kaggle files are gitignored (`train.csv` is over GitHub's 100 MB limit).
 
@@ -313,4 +313,4 @@ Commit `models/model.joblib` and `models/metrics.json`: the API tests and the Do
 2. ~~FastAPI `POST /predict`~~ **done**: see "Azure" and "Run the API". Users in Cosmos DB, model from Blob Storage, predictions logged to Cosmos.
 3. ~~Dockerfile + `.dockerignore`~~ **done**: see "Docker".
 4. ~~pytest~~ **done**: 77 tests (four gate groups + lakehouse + Azure); see "Tests".
-5. ~~GitHub Actions workflow~~ **written**, not yet run on GitHub: needs a repo, a `feature/model-ci` branch and a PR (slide 22), then one red run and the green fix.
+5. ~~GitHub Actions~~ **done**: [PR #2](https://github.com/Ameen-Sha-Cheerangan/store-sales-forecast-mlops/pull/2) merged into `main`, which the "main quality gate" ruleset protects (a PR is required, and `quality-gate` + `docker-build` must pass). [Red run](https://github.com/Ameen-Sha-Cheerangan/store-sales-forecast-mlops/actions/runs/46870159602): gate raised to 99%, so `quality-gate` failed (4 model tests), `docker-build` was skipped and the merge was blocked. [Green run](https://github.com/Ameen-Sha-Cheerangan/store-sales-forecast-mlops/actions/runs/46870540097): both checks passed.
