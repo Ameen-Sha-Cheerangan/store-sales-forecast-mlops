@@ -180,7 +180,7 @@ day 3/
   sample_request.json            a valid /predict body (store 44, BEVERAGES, 2017-08-01)
   Dockerfile, .dockerignore      serving image; .dockerignore is an allowlist
   pytest.ini                     test settings; Docker tests only run with `-m docker`
-  tests/data/sample_model_table.csv.gz   5 stores (one per store type), 28,150 rows, for fast CI training
+  tests/data/sample_model_table.csv.gz   the full 49,950-row gold table (small enough for CI to retrain in ~10 s)
   tests/test_data.py             DATA gate: columns, no missing target, 70/20/10 time order, lag16 really 16 days old
   tests/test_lakehouse.py        scope, bronze checks, silver rules + quarantine, gold sha256, immutability
   tests/test_model.py            MODEL gate: retrain on sample beats baseline, metrics complete, artifact loads
