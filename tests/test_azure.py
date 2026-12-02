@@ -2,8 +2,9 @@
 AZURE: the API with BACKEND=azure against the local emulators (Azurite + Cosmos DB).
 Run with `pytest -m azure` after `docker compose up -d` in the Day 2 folder.
 
-Uses its own Cosmos database and blob container (deleted afterwards), so it never touches
-the real day2_lab data or the published models.
+Uses its own Cosmos database (day3_test, holding the test users, predictions and the
+bronze/silver/gold layer containers) and its own blob container, both deleted afterwards, so it
+never touches the real day2_lab data, the real layers or the published models.
 """
 
 import json
@@ -20,10 +21,7 @@ pytestmark = pytest.mark.azure
 TEST_ENV = {
     "BACKEND": "azure",
     "COSMOS_DATABASE": "day3_test",
-    "BLOB_MODELS_CONTAINER": "test-models",
-    "BLOB_BRONZE_CONTAINER": "test-day3-bronze",
-    "BLOB_SILVER_CONTAINER": "test-day3-silver",
-    "BLOB_GOLD_CONTAINER": "test-day3-gold",
+    "BLOB_CONTAINER": "test-store-sales",
     "BOOTSTRAP_ADMIN_PASSWORD": "azure-admin-pass",
 }
 PASSWORD = "azure-pass-123"
@@ -53,11 +51,10 @@ def azure_env(tmp_path_factory):
         restore(saved)
         pytest.skip(f"emulators not reachable - run `docker compose up -d` in the Day 2 folder: {str(e).splitlines()[0]}")
     yield
-    for key in ("BLOB_MODELS_CONTAINER", "BLOB_BRONZE_CONTAINER", "BLOB_SILVER_CONTAINER", "BLOB_GOLD_CONTAINER"):
-        try:
-            blob_service().delete_container(TEST_ENV[key])
-        except Exception:
-            pass
+    try:
+        blob_service().delete_container(TEST_ENV["BLOB_CONTAINER"])
+    except Exception:
+        pass
     try:
         cosmos_client().delete_database(TEST_ENV["COSMOS_DATABASE"])
     except Exception:
@@ -139,7 +136,7 @@ def test_health_reports_blob_and_cosmos(azure_client, published):
     body = azure_client.get("/health").json()
     assert body["backend"] == "azure" and body["status"] == "healthy"
     assert body["checks"]["blob_storage"]["ok"] and body["checks"]["cosmos_db"]["ok"]
-    assert body["checks"]["model"]["source"].startswith("blob:test-models/")
+    assert body["checks"]["model"]["source"].startswith("blob:test-store-sales/models/")
     assert body["checks"]["model"]["version"] == published["version"]
 
 
@@ -197,21 +194,39 @@ def test_day2_style_user_document_can_log_in(azure_client):
 
 
 # ---------------------------------------------------------------
-# medallion layers in Blob Storage
+# one Blob container + the medallion layers in Cosmos DB
 # ---------------------------------------------------------------
-def test_bronze_and_silver_in_blob(azure_env, tmp_path):
-    from app.azure_clients import blob_container
-    from pipeline import bronze, lake, silver
-    from tests.test_lakehouse import BAD_SALES, GOOD_SALES, raw_files, write_raw
+def test_raw_in_blob_layers_in_cosmos(azure_env, tmp_path):
+    from app.azure_clients import cosmos_database, layer, store_container
+    from pipeline import bronze, gold, lake, silver
+    from tests.test_lakehouse import BAD_SALES, GOOD_SALES, raw_files, small_features, write_raw
 
-    b = bronze.ingest(write_raw(tmp_path / "raw", raw_files(GOOD_SALES + BAD_SALES)))
-    names = [x.name for x in blob_container(TEST_ENV["BLOB_BRONZE_CONTAINER"]).list_blobs()]
-    assert f"favorita/{b['batch_id']}/train.csv" in names and f"favorita/{b['batch_id']}/manifest.json" in names
-    assert lake.where("bronze", "x").startswith("blob:test-day3-bronze/")
+    # raw files land in the one Blob container
+    b = bronze.ingest(write_raw(tmp_path / "raw", raw_files(GOOD_SALES + BAD_SALES)), scoped=False)
+    blobs = [x.name for x in store_container().list_blobs(name_starts_with="raw/")]
+    assert f"raw/{b['batch_id']}/train.csv" in blobs and len(blobs) == 7
 
+    # bronze: one Cosmos document per raw row, text unchanged, with ingestion metadata
+    doc = list(layer("bronze").query_items(
+        "SELECT * FROM c WHERE c.table = 'train.csv' AND c.row_number = 5",
+        enable_cross_partition_query=True))[0]
+    assert (doc["sales"], doc["pk"], doc["batch_id"]) == ("-3", "train.csv|1", b["batch_id"])
+    assert doc["src_id"] == "5"                       # the file's own `id` column survives under src_id
+    assert bronze.read(b["batch_id"], "train.csv").id.tolist()[:2] == ["1", "2"]   # ...and reads back as `id`
+
+    # silver: typed documents + quarantined rows with a reason
     m = silver.build()
     tables, manifest = silver.read()
     assert manifest["source"]["bronze_batch"] == b["batch_id"]
     assert len(tables["sales"]) == 6 and m["tables"]["sales"]["quarantined"] == len(BAD_SALES)
-    silver_names = [x.name for x in blob_container(TEST_ENV["BLOB_SILVER_CONTAINER"]).list_blobs()]
-    assert f"favorita/{m['version']}/quarantine/sales.csv.gz" in silver_names
+    reasons = [d["reason"] for d in layer("silver").query_items(
+        "SELECT c.reason FROM c WHERE c.table = 'quarantine_sales'", enable_cross_partition_query=True)]
+    assert "invalid date" in reasons
+
+    # gold: feature documents, read back in order and checked against the manifest's sha256
+    w = gold.write(small_features(), {}, {"silver_version": m["version"]})
+    df, gm = gold.read(w["version"])
+    assert len(df) == 3 and gm["sha256"] == w["sha256"]
+    names = [c["id"] for c in cosmos_database().list_containers()]
+    assert {"favorita_bronze", "favorita_silver", "favorita_gold"} <= set(names)
+    assert lake.where("gold").startswith("cosmos:day3_test/favorita_gold")

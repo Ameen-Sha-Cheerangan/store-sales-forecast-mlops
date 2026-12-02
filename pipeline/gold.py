@@ -12,10 +12,10 @@ What it does:
   - drops rows before a store opened and series that never sold; enforces the row budget
   - time-ordered 70/20/10 split on unique dates -> `split` = train / validation / test
 
-write(df, report, lineage) stores it in the gold layer:
-    favorita/features/<version>/model_table.csv.gz
-    favorita/features/<version>/build_report.json      row counts, split dates, lineage
-    favorita/features/latest.json
+write(df, report, lineage) stores it in the gold layer (Cosmos `favorita_gold`, table `features`,
+one document per row, partition key store|<store_nbr>; BACKEND=local: data/lake/gold/), with a
+manifest holding the build report, the lineage and a sha256 of the table. read(version) loads it
+back in a fixed order and checks that sha256, so training is reproducible from the gold version.
 """
 
 import numpy as np
@@ -25,7 +25,6 @@ from pipeline import lake
 from pipeline.scope import (HORIZON, MODEL_FAMILIES, ROW_BUDGET, SPLITS, TEST_FRACTION, TRAIN_FRACTION,
                             TRAIN_START, VALIDATION_FRACTION)
 
-PREFIX = f"{lake.DATASET}/features"
 LAGS = (HORIZON, HORIZON + 5, HORIZON + 12, HORIZON + 19)   # 16, 21, 28, 35 days
 ROLL_WINDOWS = (7, 28)
 HISTORY_DAYS = max(LAGS) + max(ROLL_WINDOWS) + 7             # history needed before TRAIN_START
@@ -123,15 +122,25 @@ def add_split(df: pd.DataFrame, report: dict) -> pd.DataFrame:
 
 
 # ----------------------------------------------------------------- silver -> gold
-def build_features(silver: dict[str, pd.DataFrame]) -> tuple[pd.DataFrame, dict]:
-    """silver: {"sales", "stores", "oil", "holidays", ...} typed tables -> (model table, report)."""
+def build_features(silver: dict[str, pd.DataFrame], source_rows_by_family: dict | None = None
+                   ) -> tuple[pd.DataFrame, dict]:
+    """silver: {"sales", "stores", "oil", "holidays", ...} typed tables -> (model table, report).
+
+    source_rows_by_family (from the silver manifest) fills the report when `sales` was read
+    already filtered to the model's families and dates.
+    """
     report = {"model_families": list(MODEL_FAMILIES), "row_budget": ROW_BUDGET}
     sales = silver["sales"]
-    report["rows_raw"] = int((sales.store_closed_day == 0).sum())   # rows as published in train.csv
+    if source_rows_by_family:
+        report["rows_raw"] = int(sum(source_rows_by_family.values()))
+        report["rows_in_scope_families"] = int(sum(source_rows_by_family.get(f, 0) for f in MODEL_FAMILIES))
+    else:
+        report["rows_raw"] = int((sales.store_closed_day == 0).sum())   # rows as published in train.csv
 
     # Keep only in-scope families before anything else, so no feature is built from the others.
     df = sales[sales.family.isin(MODEL_FAMILIES)]
-    report["rows_in_scope_families"] = int((df.store_closed_day == 0).sum())
+    if not source_rows_by_family:
+        report["rows_in_scope_families"] = int((df.store_closed_day == 0).sum())
     # Keep enough history before TRAIN_START for the lag features.
     df = df[df.date >= pd.Timestamp(TRAIN_START) - pd.Timedelta(days=HISTORY_DAYS)]
     df = df.sort_values(["store_nbr", "family", "date"]).reset_index(drop=True)
@@ -190,14 +199,51 @@ def to_csv_bytes(df: pd.DataFrame) -> bytes:
     return buf.getvalue()
 
 
-def write(df: pd.DataFrame, report: dict, lineage: dict) -> dict:
-    """Store the feature table in the gold layer as a new version. Returns {version, location, sha256}."""
+ORDER = ["store_nbr", "family", "date"]
+
+
+def canonical(df: pd.DataFrame) -> pd.DataFrame:
+    """The stored form: 4-decimal floats (same as the CSV copy), fixed column and row order."""
+    out = df.copy()
+    floats = out.select_dtypes("float").columns
+    # float32 -> float64 first, so 1234.567 is stored as 1234.567 (exactly what "%.4f" + parsing gives)
+    out[floats] = out[floats].astype("float64").round(4)
+    return out.sort_values(ORDER, kind="stable").reset_index(drop=True)
+
+
+def table_sha256(df: pd.DataFrame) -> str:
+    """Checksum of the table content, independent of where it is stored."""
+    out = df.copy()
+    out["date"] = pd.to_datetime(out.date).dt.strftime("%Y-%m-%d")
+    data = out.to_csv(index=False, float_format="%.4f").encode()
+    return lake.sha256(data)
+
+
+def write(df: pd.DataFrame, report: dict, lineage: dict, progress: bool = False) -> dict:
+    """Store the feature table in the gold layer as a new version. Returns {version, location, sha256, rows}."""
     version = lake.now_version()
-    data = to_csv_bytes(df)
-    digest = lake.sha256(data)
-    loc = lake.put("gold", f"{PREFIX}/{version}/model_table.csv.gz", data,
-                   metadata={"rows": len(df), "sha256": digest})
-    report = {**report, "lineage": lineage, "version": version, "sha256": digest}
-    lake.put_json("gold", f"{PREFIX}/{version}/build_report.json", report)
-    lake.set_latest("gold", PREFIX, {"version": version, "rows": len(df), "sha256": digest, **lineage})
-    return {"version": version, "location": loc, "sha256": digest}
+    table = canonical(df)
+    digest = table_sha256(table)
+    res = lake.write_table("gold", version, "features", table, "store|" + table.store_nbr.astype(str),
+                           progress=progress)
+    manifest = {"layer": "gold", "version": version, "created_at": lake.now_iso(),
+                "table": "features", "rows": res["rows"], "partitions": res["partitions"],
+                "sha256": digest, "columns": list(table.columns), "lineage": lineage,
+                "build_report": {k: v for k, v in report.items() if k != "columns"}}
+    lake.put_manifest("gold", version, manifest)
+    lake.set_latest("gold", {"version": version, "rows": res["rows"], "sha256": digest, **lineage})
+    return {"version": version, "location": lake.where("gold", version, "features"), "sha256": digest,
+            "rows": res["rows"]}
+
+
+def read(version: str = "latest") -> tuple[pd.DataFrame, dict]:
+    """Load one gold feature table, in its stored order, and verify its checksum."""
+    version = lake.latest("gold") if version == "latest" else version
+    manifest = lake.get_manifest("gold", version)
+    df = lake.read_table("gold", version, "features", manifest["partitions"])
+    df = df[manifest["columns"]]
+    df["date"] = pd.to_datetime(df["date"])
+    df = df.sort_values(ORDER, kind="stable").reset_index(drop=True)
+    if len(df) != manifest["rows"] or table_sha256(df) != manifest["sha256"]:
+        raise ValueError(f"gold {version}: content does not match its manifest (rows or sha256)")
+    return df, manifest

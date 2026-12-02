@@ -10,8 +10,8 @@ sales for every row. Every team uses the same baseline, so results are comparabl
 average (sales_roll7_lag16) is also reported, for reference only.
 
 Usage (from the "day 3" folder):
-    python train.py --from-silver --upload   # the lakehouse path: silver (Blob) -> gold features (Blob)
-                                             #   -> train -> metrics (Blob gold) -> model registry (Blob)
+    python train.py --from-silver --upload   # the lakehouse path: silver (Cosmos) -> gold features (Cosmos)
+                                             #   -> train -> metrics (Cosmos gold) -> model registry (Blob)
     python train.py                          # from the local gold copy (data/gold/model_table.csv.gz)
     python train.py --data <gold csv.gz> --out models     # e.g. the CI sample
 
@@ -125,20 +125,25 @@ def git_commit() -> str:
 
 
 def load_from_silver(version: str) -> tuple[pd.DataFrame, dict]:
-    """Read silver from the lake, build the gold features, store them in the gold layer."""
+    """Read silver from the silver layer, build the gold features, store them in the gold layer,
+    then read gold back: the model trains on exactly what gold holds."""
     from pipeline import gold, silver
+    from pipeline.gold import HISTORY_DAYS
+    from pipeline.scope import MODEL_FAMILIES, TRAIN_START
 
-    tables, manifest = silver.read(version)
-    df, report = gold.build_features(tables)
+    t0 = time.perf_counter()
+    # Only the rows the features need: the model's families, from the start of the lag history.
+    min_date = (pd.Timestamp(TRAIN_START) - pd.Timedelta(days=HISTORY_DAYS)).date().isoformat()
+    tables, manifest = silver.read(version, families=list(MODEL_FAMILIES), min_date=min_date)
+    print(f"read silver {manifest['version']}: {len(tables['sales']):,} sales rows "
+          f"({time.perf_counter() - t0:.0f}s)")
+    df, report = gold.build_features(tables, manifest.get("sales_source_rows_by_family"))
+    report["train_csv_rows_in_file"] = manifest["source"].get("train_csv_rows_in_file")
     lineage = {"bronze_batch": manifest["source"]["bronze_batch"], "silver_version": manifest["version"]}
-    written = gold.write(df, report, lineage)
-    # Train on exactly the bytes stored in gold (not the in-memory frame), so the model is
-    # reproducible from the gold version recorded in its lineage.
-    from pipeline import lake
-
-    df = lake.get_csv("gold", f"{gold.PREFIX}/{written['version']}/model_table.csv.gz", parse_dates=["date"])
-    print(f"silver {manifest['version']} (bronze {lineage['bronze_batch']}) -> gold features "
-          f"{written['version']} at {written['location']}")
+    written = gold.write(df, report, lineage, progress=True)
+    df, _ = gold.read(written["version"])       # verified against the gold manifest's sha256
+    print(f"gold features {written['version']}: {written['rows']:,} rows at {written['location']} "
+          f"({time.perf_counter() - t0:.0f}s)")
     return df, {**lineage, "gold_features_version": written["version"], "gold_features_sha256": written["sha256"],
                 "gold_features_location": written["location"]}
 
@@ -248,7 +253,7 @@ def main() -> int:
         from pipeline import lake
 
         version = metrics["trained_at"].replace("-", "").replace(":", "")
-        loc = lake.put_json("gold", f"{lake.DATASET}/metrics/{version}/metrics.json", metrics)
+        loc = lake.put_doc("gold", f"metrics:{version}", "metrics", {**metrics, "version": version, "table": "metrics"})
         print(f"metrics -> {loc}")
 
     for name in SPLITS:

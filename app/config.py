@@ -7,12 +7,13 @@ Secrets (JWT_SECRET, passwords, Azure keys) are never baked into the Docker imag
 pass them at run time.
 
 BACKEND picks where things live:
-  azure (default)  users in Cosmos DB (the same `users` container as Day 2), the model
-                   downloaded from Azure Blob Storage at startup, every prediction logged
-                   to Cosmos DB. The defaults point at the local emulators (Azurite +
-                   Cosmos DB emulator) from Day 2's docker-compose.yml.
-  local            users in users.json, the model from models/, no prediction log.
-                   Used by the tests, CI and anywhere without Azure.
+  azure (default)  ONE Blob container (`store-sales`) holds the raw landing files and the
+                   model registry; the bronze, silver and gold layers are Cosmos DB
+                   containers; users and the prediction log are Cosmos DB too. The defaults
+                   point at the local emulators (Azurite + Cosmos DB emulator) from Day 2's
+                   docker-compose.yml.
+  local            the same layers as files under data/lake/, users in users.json, the model
+                   from models/, no prediction log. Used by the tests, CI and anywhere without Azure.
 """
 
 import os
@@ -57,12 +58,8 @@ class Settings:
     metrics_path: Path
     # Model artifact: Blob Storage (BACKEND=azure)
     storage_connection_string: str
-    blob_bronze_container: str
-    blob_silver_container: str
-    blob_gold_container: str
-    blob_models_container: str
-    lake_dir: Path             # BACKEND=local: folder holding bronze/silver/gold
-    model_name: str            # blob prefix: <model_name>/<version>/model.joblib
+    blob_container: str        # the one Blob container: raw/<batch>/ (landing) + models/<version>/ (registry)
+    lake_dir: Path             # BACKEND=local: folder standing in for the blob container and the layers
     model_version: str         # "latest" or a specific version
     model_cache_dir: Path      # where the downloaded artifact is kept
     # Cosmos DB (BACKEND=azure)
@@ -71,6 +68,9 @@ class Settings:
     cosmos_database: str
     cosmos_users_container: str
     cosmos_predictions_container: str
+    cosmos_bronze_container: str
+    cosmos_silver_container: str
+    cosmos_gold_container: str
     # Auth / RBAC (same scheme as Day 2)
     users_file: Path
     jwt_secret: str
@@ -96,13 +96,8 @@ def get_settings() -> Settings:
         model_path=_path(env("MODEL_PATH", "models/model.joblib")),
         metrics_path=_path(env("METRICS_PATH", "models/metrics.json")),
         storage_connection_string=env("AZURE_STORAGE_CONNECTION_STRING", AZURITE_CONNECTION_STRING),
-        # Medallion layers: the same container names as Day 2.
-        blob_bronze_container=env("BLOB_BRONZE_CONTAINER", "bronze"),
-        blob_silver_container=env("BLOB_SILVER_CONTAINER", "silver"),
-        blob_gold_container=env("BLOB_GOLD_CONTAINER", "gold"),
-        blob_models_container=env("BLOB_MODELS_CONTAINER", "models"),
+        blob_container=env("BLOB_CONTAINER", "store-sales"),
         lake_dir=_path(env("LAKE_DIR", "data/lake")),
-        model_name=env("MODEL_NAME", "store-sales"),
         model_version=env("MODEL_VERSION", "latest"),
         model_cache_dir=Path(env("MODEL_CACHE_DIR", str(Path(tempfile.gettempdir()) / "store-sales-model"))),
         cosmos_endpoint=env("COSMOS_ENDPOINT", "http://localhost:8081"),
@@ -111,6 +106,10 @@ def get_settings() -> Settings:
         cosmos_database=env("COSMOS_DATABASE", "day2_lab"),
         cosmos_users_container=env("COSMOS_USERS_CONTAINER", "users"),
         cosmos_predictions_container=env("COSMOS_PREDICTIONS_CONTAINER", "predictions"),
+        # Medallion layers (Day 2 used bronze_rows/silver_rows/gold_demand_summary for its own data)
+        cosmos_bronze_container=env("COSMOS_BRONZE_CONTAINER", "favorita_bronze"),
+        cosmos_silver_container=env("COSMOS_SILVER_CONTAINER", "favorita_silver"),
+        cosmos_gold_container=env("COSMOS_GOLD_CONTAINER", "favorita_gold"),
         users_file=_path(env("USERS_FILE", "users.json")),
         # Dev-only defaults, same as Day 2. Set real values for anything shared.
         jwt_secret=env("JWT_SECRET", DEV_JWT_SECRET),

@@ -86,7 +86,7 @@ def health(model: LoadedModel = Depends(get_model)):
         try:
             blob_service().get_account_information()
             checks["blob_storage"] = {"ok": True, "account": blob_service().account_name,
-                                      "container": s.blob_models_container}
+                                      "container": s.blob_container}
         except Exception as e:
             checks["blob_storage"] = {"ok": False, "error": str(e).splitlines()[0]}
         try:

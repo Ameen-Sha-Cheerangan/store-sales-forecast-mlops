@@ -30,8 +30,9 @@ def blob_container(name: str) -> ContainerClient:
     return container
 
 
-def models_container() -> ContainerClient:
-    return blob_container(get_settings().blob_models_container)
+def store_container() -> ContainerClient:
+    """The single Blob container: raw/<batch>/ landing files and models/<version>/ registry."""
+    return blob_container(get_settings().blob_container)
 
 
 # ---------------------------------------------------------------
@@ -65,6 +66,14 @@ def users() -> ContainerProxy:
 def predictions() -> ContainerProxy:
     """One document per /predict call, partitioned by the user who made it."""
     return cosmos_container(get_settings().cosmos_predictions_container, "/username")
+
+
+def layer(name: str) -> ContainerProxy:
+    """Medallion layer container in Cosmos DB: bronze, silver or gold. Partition key /pk."""
+    s = get_settings()
+    cid = {"bronze": s.cosmos_bronze_container, "silver": s.cosmos_silver_container,
+           "gold": s.cosmos_gold_container}[name]
+    return cosmos_container(cid, "/pk")
 
 
 def reset_clients() -> None:
