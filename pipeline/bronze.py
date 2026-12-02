@@ -26,7 +26,7 @@ import pandas as pd
 
 from app.config import PROJECT_ROOT
 from pipeline import lake
-from pipeline.gold import HISTORY_DAYS
+from pipeline.feature_table import HISTORY_DAYS
 from pipeline.scope import MODEL_FAMILIES, TRAIN_START
 
 # First date loaded into the layers: training start minus the lag history (35 + 28 + 7 days).
@@ -76,12 +76,25 @@ def in_scope(name: str, df: pd.DataFrame, test_ids: set | None = None) -> pd.Ser
 
 
 def ingest(raw_dir: Path, progress: bool = False, scoped: bool = True) -> dict:
+    """Ingest the seven files from a local folder."""
     missing = [n for n in EXPECTED_COLUMNS if not (raw_dir / n).exists()]
     if missing:
         raise BronzeCheckError(f"missing source files in {raw_dir}: {missing}")
+    payloads = {name: (raw_dir / name).read_bytes() for name in EXPECTED_COLUMNS}
+    return ingest_files(payloads, source=raw_dir.name, progress=progress, scoped=scoped)
+
+
+def ingest_files(payloads: dict[str, bytes], source: str = "upload", progress: bool = False,
+                 scoped: bool = True) -> dict:
+    """Ingest the seven files given as bytes (e.g. uploaded through the API): land in Blob, load bronze."""
+    missing = [n for n in EXPECTED_COLUMNS if n not in payloads]
+    if missing:
+        raise BronzeCheckError(f"missing source files: {missing}")
+    extra = sorted(set(payloads) - set(EXPECTED_COLUMNS))
+    if extra:
+        raise BronzeCheckError(f"unexpected files: {extra}; expected exactly {list(EXPECTED_COLUMNS)}")
 
     # Check everything before writing anything, so a bad batch leaves nothing behind.
-    payloads = {name: (raw_dir / name).read_bytes() for name in EXPECTED_COLUMNS}
     files = {name: check_file(name, data) for name, data in payloads.items()}
 
     batch_id = lake.now_version()
@@ -113,6 +126,7 @@ def ingest(raw_dir: Path, progress: bool = False, scoped: bool = True) -> dict:
         "batch_id": batch_id,
         "ingested_at": ingested_at,
         "source": "Kaggle: Store Sales - Time Series Forecasting (Corporacion Favorita)",
+        "received_from": source,
         "landing": lake.raw_where(batch_id),
         "stored_in": lake.where("bronze"),
         "scope": ({"families": list(MODEL_FAMILIES), "from_date": HISTORY_START,

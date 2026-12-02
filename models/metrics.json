@@ -23,6 +23,11 @@
   },
   "mae_improvement_pct": 73.49,
   "beats_baseline_mae": true,
+  "forecast_accuracy_pct": {
+    "test": 87.9,
+    "validation": 86.3,
+    "baseline_test": 54.5
+  },
   "gate": {
     "rule": "test MAE < baseline test MAE and improvement >= min_improvement_pct",
     "min_improvement_pct": 0.0,
@@ -78,7 +83,7 @@
     "rows": 5076,
     "dates": 47
   },
-  "trained_at": "2026-12-02T11:06:14Z",
+  "trained_at": "2026-12-02T16:40:49Z",
   "target": "sales",
   "target_transform": "log1p (predictions returned in units, clipped at 0)",
   "features": {
@@ -118,16 +123,15 @@
   },
   "estimator": "HistGradientBoostingRegressor",
   "n_iter": 218,
-  "fit_seconds": 12.9,
+  "fit_seconds": 15.7,
   "sklearn_version": "1.9.1",
   "lineage": {
     "bronze_batch": "20261202T105502Z",
-    "silver_version": "20261202T105951Z",
-    "gold_features_version": "20261202T110335Z",
-    "gold_features_sha256": "8596753deb0303bb63aa42f6cfa13f658dd2dbdd4aafb9ba88ba291aa29e79c2",
-    "gold_features_location": "cosmos:day2_lab/favorita_gold (version 20261202T110335Z, table features)",
+    "silver_version": "20261202T162948Z",
+    "features_sha256": "8596753deb0303bb63aa42f6cfa13f658dd2dbdd4aafb9ba88ba291aa29e79c2",
+    "features_location": "cosmos:day2_lab/favorita_silver (version 20261202T162948Z, table features)",
     "feature_version": "e67f6452f5c7",
-    "git_commit": "2245019564f065694c87357273dcc81610be4e17",
+    "git_commit": "638216a8ce33038115d649494b044dbe2eec4209",
     "model_sha256": "a4dd512d3345da42470c7fb4cf1ad7ef52c728b53af530bc6301d9df75008999"
   },
   "approval": "approved: quality gate passed"

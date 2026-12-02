@@ -10,9 +10,10 @@ sales for every row. Every team uses the same baseline, so results are comparabl
 average (sales_roll7_lag16) is also reported, for reference only.
 
 Usage (from the "day 3" folder):
-    python train.py --from-silver --upload   # the lakehouse path: silver (Cosmos) -> gold features (Cosmos)
-                                             #   -> train -> metrics (Cosmos gold) -> model registry (Blob)
-    python train.py                          # from the local gold copy (data/gold/model_table.csv.gz)
+    python train.py --from-silver --upload   # the pipeline path: model table from silver (Cosmos) -> train
+                                             #   -> metrics + validation/test predictions to gold (Cosmos)
+                                             #   -> model registry (Blob)
+    python train.py                          # from the local copy (data/features/model_table.csv.gz)
     python train.py --data <gold csv.gz> --out models     # e.g. the CI sample
 
 Outputs (in --out):
@@ -124,51 +125,27 @@ def git_commit() -> str:
         return "unknown (git not available)"
 
 
-def load_from_silver(version: str) -> tuple[pd.DataFrame, dict]:
-    """Read silver from the silver layer, build the gold features, store them in the gold layer,
-    then read gold back: the model trains on exactly what gold holds."""
-    from pipeline import gold, silver
-    from pipeline.gold import HISTORY_DAYS
-    from pipeline.scope import MODEL_FAMILIES, TRAIN_START
+def load_from_silver(version: str = "latest") -> tuple[pd.DataFrame, dict]:
+    """The preprocessed model table from the silver layer (checked against its sha256) + lineage."""
+    from pipeline import silver
 
     t0 = time.perf_counter()
-    # Only the rows the features need: the model's families, from the start of the lag history.
-    min_date = (pd.Timestamp(TRAIN_START) - pd.Timedelta(days=HISTORY_DAYS)).date().isoformat()
-    tables, manifest = silver.read(version, families=list(MODEL_FAMILIES), min_date=min_date)
-    print(f"read silver {manifest['version']}: {len(tables['sales']):,} sales rows "
-          f"({time.perf_counter() - t0:.0f}s)")
-    df, report = gold.build_features(tables, manifest.get("sales_source_rows_by_family"))
-    report["train_csv_rows_in_file"] = manifest["source"].get("train_csv_rows_in_file")
-    lineage = {"bronze_batch": manifest["source"]["bronze_batch"], "silver_version": manifest["version"]}
-    written = gold.write(df, report, lineage, progress=True)
-    df, _ = gold.read(written["version"])       # verified against the gold manifest's sha256
-    print(f"gold features {written['version']}: {written['rows']:,} rows at {written['location']} "
-          f"({time.perf_counter() - t0:.0f}s)")
-    return df, {**lineage, "gold_features_version": written["version"], "gold_features_sha256": written["sha256"],
-                "gold_features_location": written["location"]}
+    df, manifest = silver.read_features(version)
+    print(f"read silver {manifest['version']} features: {len(df):,} rows ({time.perf_counter() - t0:.0f}s)")
+    return df, {"bronze_batch": manifest["source"]["bronze_batch"], "silver_version": manifest["version"],
+                "features_sha256": manifest["features"]["sha256"],
+                "features_location": lake_where("silver", manifest["version"], "features")}
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--data", type=Path, default=Path("data/gold/model_table.csv.gz"))
-    ap.add_argument("--out", type=Path, default=Path("models"))
-    ap.add_argument("--min-improvement-pct", type=float,
-                    default=float(os.getenv("GATE_MIN_IMPROVEMENT_PCT", "0")),
-                    help="model test MAE must be at least this %% below the baseline test MAE (default 0)")
-    ap.add_argument("--upload", action="store_true",
-                    help="after a passing run, publish the model to Azure Blob Storage (app.registry)")
-    ap.add_argument("--from-silver", action="store_true",
-                    help="read the silver layer from the lake and build the gold features before training")
-    ap.add_argument("--silver-version", default="latest")
-    args = ap.parse_args()
+def lake_where(*args) -> str:
+    from pipeline import lake
 
-    if args.from_silver:
-        df, lineage = load_from_silver(args.silver_version)
-    else:
-        df = pd.read_csv(args.data, parse_dates=["date"])
-        with open(args.data, "rb") as f:
-            lineage = {"gold_features_location": Path(args.data).as_posix(),
-                       "gold_features_sha256": hashlib.sha256(f.read()).hexdigest()}
+    return lake.where(*args)
+
+
+def train_model(df: pd.DataFrame, lineage: dict, out: Path, min_improvement_pct: float = 0.0
+                ) -> tuple[dict, pd.DataFrame]:
+    """Fit, select, evaluate and save. Returns (metrics, validation+test predictions)."""
     missing = set(FEATURES + [TARGET, "split"]) - set(df.columns)
     assert not missing, f"model table is missing columns: {sorted(missing)}"
     unknown = set(df.split) - set(SPLITS)
@@ -189,17 +166,26 @@ def main() -> int:
     pipe = build_pipeline(n_trees).fit(train[FEATURES], train[TARGET])
     fit_seconds = time.perf_counter() - t0
 
-    def evaluate(part: pd.DataFrame) -> dict:
+    predictions = []
+
+    def evaluate(part: pd.DataFrame, name: str) -> dict:
+        pred = np.clip(pipe.predict(part[FEATURES]), 0, None)
+        base = baseline.predict(part[FEATURES])
+        predictions.append(pd.DataFrame({
+            "date": part.date.dt.strftime("%Y-%m-%d").to_numpy(), "store_nbr": part.store_nbr.to_numpy(),
+            "family": part.family.to_numpy(), "split": name, "actual": part[TARGET].to_numpy(),
+            "predicted": pred, "baseline": base, "reference_7day": part[REFERENCE_7DAY].to_numpy(),
+            "abs_error": np.abs(part[TARGET].to_numpy() - pred)}))
         return {
-            "model": scores(part[TARGET], np.clip(pipe.predict(part[FEATURES]), 0, None)),
-            "baseline": scores(part[TARGET], baseline.predict(part[FEATURES])),
+            "model": scores(part[TARGET], pred),
+            "baseline": scores(part[TARGET], base),
             "reference_7day": scores(part[TARGET], part[REFERENCE_7DAY].to_numpy()),
         }
 
-    val_scores, test_scores = evaluate(valid), evaluate(test)
+    val_scores, test_scores = evaluate(valid, "validation"), evaluate(test, "test")
     improvement = 100 * (1 - test_scores["model"]["mae"] / test_scores["baseline"]["mae"])
     beats = test_scores["model"]["mae"] < test_scores["baseline"]["mae"]
-    passed = beats and improvement >= args.min_improvement_pct
+    passed = beats and improvement >= min_improvement_pct
 
     metrics = {
         # Top-level scores are on the TEST split (scored once, used by the gate).
@@ -211,9 +197,12 @@ def main() -> int:
                            **test_scores["reference_7day"]},
         "mae_improvement_pct": round(improvement, 2),
         "beats_baseline_mae": bool(beats),
+        "forecast_accuracy_pct": {"test": round(100 * (1 - test_scores["model"]["wape"]), 1),
+                                  "validation": round(100 * (1 - val_scores["model"]["wape"]), 1),
+                                  "baseline_test": round(100 * (1 - test_scores["baseline"]["wape"]), 1)},
         "gate": {
             "rule": "test MAE < baseline test MAE and improvement >= min_improvement_pct",
-            "min_improvement_pct": args.min_improvement_pct,
+            "min_improvement_pct": min_improvement_pct,
             "passed": bool(passed),
         },
         "validation_scores": val_scores,
@@ -238,45 +227,93 @@ def main() -> int:
         "sklearn_version": sklearn.__version__,
     }
 
-    args.out.mkdir(parents=True, exist_ok=True)
-    joblib.dump(pipe, args.out / "model.joblib")
+    out.mkdir(parents=True, exist_ok=True)
+    joblib.dump(pipe, out / "model.joblib")
     # Governance (slide 4): lineage back to the data, plus what identifies this exact model.
     metrics["lineage"] = {
         **lineage,
         "feature_version": hashlib.sha256(json.dumps(FEATURES).encode()).hexdigest()[:12],
         "git_commit": git_commit(),
-        "model_sha256": hashlib.sha256((args.out / "model.joblib").read_bytes()).hexdigest(),
+        "model_sha256": hashlib.sha256((out / "model.joblib").read_bytes()).hexdigest(),
     }
     metrics["approval"] = ("approved: quality gate passed" if passed else "rejected: quality gate failed")
-    (args.out / "metrics.json").write_text(json.dumps(metrics, indent=2))
-    if args.from_silver:
-        from pipeline import lake
+    (out / "metrics.json").write_text(json.dumps(metrics, indent=2))
+    return metrics, pd.concat(predictions, ignore_index=True)
 
-        version = metrics["trained_at"].replace("-", "").replace(":", "")
-        loc = lake.put_doc("gold", f"metrics:{version}", "metrics", {**metrics, "version": version, "table": "metrics"})
-        print(f"metrics -> {loc}")
 
+def print_report(metrics: dict, out: Path) -> None:
     for name in SPLITS:
         w = metrics[name]
         print(f"{name:11}{w['start']} -> {w['end']}  {w['dates']:>3} days  {w['rows']:>7,} rows")
-    print(f"trees: {n_trees} of {MAX_TREES} searched (lowest validation MAE {curve[n_trees - 1]:.1f})")
+    ms = metrics["model_selection"]
+    print(f"trees: {ms['selected_trees']} of {ms['max_trees_searched']} searched "
+          f"(lowest validation MAE {ms['validation_mae_at_selected']:.1f})")
     print(f"\n{'':24}{'MAE':>10}{'RMSE':>10}{'R2':>8}{'WAPE':>8}")
-    for split_name, block in (("validation", val_scores), ("test", test_scores)):
+    blocks = (("validation", metrics["validation_scores"]),
+              ("test", {"model": metrics["model"], "baseline": metrics["baseline"],
+                        "reference_7day": metrics["reference_7day"]}))
+    for split_name, block in blocks:
         for label in ("baseline", "model", "reference_7day"):
-            s = block[label]
+            sc = block[label]
             name = {"reference_7day": "(7-day ref)"}.get(label, label)
-            print(f"{split_name + ' ' + name:24}{s['mae']:>10.1f}{s['rmse']:>10.1f}{s['r2']:>8.3f}{s['wape']:>8.3f}")
+            print(f"{split_name + ' ' + name:24}{sc['mae']:>10.1f}{sc['rmse']:>10.1f}{sc['r2']:>8.3f}{sc['wape']:>8.3f}")
     print(f"\nbaseline = DummyRegressor(median) = {metrics['baseline']['constant_prediction']:.1f} units for every row")
-    print(f"fit {fit_seconds:.1f}s (selection + final); saved to {args.out.as_posix()}/")
-    verdict = "PASS" if passed else "FAIL"
-    print(f"GATE {verdict}: test MAE improvement {improvement:.1f}% vs baseline "
-          f"(required: > 0 and >= {args.min_improvement_pct}%)")
-    if passed and args.upload:
-        from app.registry import upload
+    print(f"forecast accuracy (1 - WAPE): test {metrics['forecast_accuracy_pct']['test']}%, "
+          f"validation {metrics['forecast_accuracy_pct']['validation']}%")
+    print(f"fit {metrics['fit_seconds']:.1f}s (selection + final); saved to {out.as_posix()}/")
+    verdict = "PASS" if metrics["gate"]["passed"] else "FAIL"
+    print(f"GATE {verdict}: test MAE improvement {metrics['mae_improvement_pct']:.1f}% vs baseline "
+          f"(required: > 0 and >= {metrics['gate']['min_improvement_pct']}%)")
 
-        pointer = upload(args.out)
+
+def run(from_silver: bool = True, silver_version: str = "latest", data: Path | None = None,
+        out: Path = Path("models"), min_improvement_pct: float = 0.0, upload: bool = False) -> dict:
+    """The whole training step: silver -> model -> gold (metrics + predictions) -> registry.
+    Used by the command line and by the API (POST /pipeline/train). Returns a short summary."""
+    if from_silver:
+        df, lineage = load_from_silver(silver_version)
+    else:
+        df = pd.read_csv(data, parse_dates=["date"])
+        with open(data, "rb") as f:
+            lineage = {"features_location": Path(data).as_posix(),
+                       "features_sha256": hashlib.sha256(f.read()).hexdigest()}
+    metrics, predictions = train_model(df, lineage, out, min_improvement_pct)
+    print_report(metrics, out)
+    version = metrics["trained_at"].replace("-", "").replace(":", "")
+    summary = {"model_version": version, "gate_passed": metrics["gate"]["passed"],
+               "test_mae": round(metrics["model"]["mae"], 2), "baseline_mae": round(metrics["baseline"]["mae"], 2),
+               "r2": round(metrics["model"]["r2"], 4), "forecast_accuracy_pct": metrics["forecast_accuracy_pct"]["test"],
+               "published": False}
+    if from_silver:
+        from pipeline import gold
+
+        written = gold.write_results(version, metrics, predictions, progress=True)
+        print(f"gold {version}: metrics + {written['rows']:,} validation/test predictions -> {written['location']}")
+        summary["gold_version"] = version
+    if metrics["gate"]["passed"] and upload:
+        from app.registry import upload as publish
+
+        pointer = publish(out)
         print(f"published version {pointer['version']} to Azure Blob Storage")
-    return 0 if passed else 1
+        summary["published"] = True
+    return summary
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--data", type=Path, default=Path("data/features/model_table.csv.gz"))
+    ap.add_argument("--out", type=Path, default=Path("models"))
+    ap.add_argument("--min-improvement-pct", type=float,
+                    default=float(os.getenv("GATE_MIN_IMPROVEMENT_PCT", "0")),
+                    help="model test MAE must be at least this %% below the baseline test MAE (default 0)")
+    ap.add_argument("--upload", action="store_true",
+                    help="after a passing run, publish the model to Azure Blob Storage (app.registry)")
+    ap.add_argument("--from-silver", action="store_true",
+                    help="train on the model table in the silver layer and write results to the gold layer")
+    ap.add_argument("--silver-version", default="latest")
+    args = ap.parse_args()
+    summary = run(args.from_silver, args.silver_version, args.data, args.out, args.min_improvement_pct, args.upload)
+    return 0 if summary["gate_passed"] else 1
 
 
 if __name__ == "__main__":

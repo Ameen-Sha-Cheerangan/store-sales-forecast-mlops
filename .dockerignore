@@ -3,9 +3,8 @@
 *
 !requirements.txt
 !app/
-!pipeline/__init__.py
-!pipeline/scope.py
-!pipeline/features.py
+!pipeline/*.py
+!train.py
 !models/model.joblib
 !models/metrics.json
 **/__pycache__

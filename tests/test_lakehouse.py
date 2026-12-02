@@ -9,7 +9,7 @@ covered in tests/test_azure.py.
 import pandas as pd
 import pytest
 
-from pipeline import bronze, gold, lake, silver
+from pipeline import bronze, feature_table, gold, lake, silver
 
 HEADERS = bronze.EXPECTED_COLUMNS
 
@@ -127,7 +127,7 @@ def test_bronze_refuses_missing_file(local_lake):
 # ---------------------------------------------------------------
 def test_silver_quarantines_bad_rows_with_reasons(local_lake):
     ingest(local_lake, GOOD_SALES + BAD_SALES)
-    m = silver.build()
+    m = silver.build(with_features=False)
     q = lake.read_table("silver", m["version"], "quarantine_sales", m["stored"]["quarantine_sales"]["partitions"])
     assert sorted(q.reason) == sorted(["sales not a number >= 0", "invalid date", "unknown store_nbr",
                                        "sales not a number >= 0", "duplicate date+store+family"])
@@ -139,7 +139,7 @@ def test_silver_quarantines_bad_rows_with_reasons(local_lake):
 
 def test_silver_types_and_reinserts_closed_days(local_lake):
     ingest(local_lake)
-    silver.build()
+    silver.build(with_features=False)
     tables, manifest = silver.read()
     sales = tables["sales"]
     assert str(sales.sales.dtype) == "float32" and str(sales.store_nbr.dtype) == "int16"
@@ -151,14 +151,14 @@ def test_silver_types_and_reinserts_closed_days(local_lake):
 
 def test_silver_filtered_read(local_lake):
     ingest(local_lake)
-    silver.build()
+    silver.build(with_features=False)
     tables, _ = silver.read(families=["DAIRY"], min_date="2013-12-25")
     assert tables["sales"].date.min() == pd.Timestamp("2013-12-25") and len(tables["sales"]) == 4
 
 
 def test_silver_fills_oil_gaps_but_keeps_the_published_value(local_lake):
     ingest(local_lake)
-    silver.build()
+    silver.build(with_features=False)
     oil = silver.read()[0]["oil"].set_index("date")
     assert len(oil) == 5                                   # Dec 23..27, every calendar day
     assert pd.isna(oil.loc["2013-12-25", "dcoilwtico"]) and oil.loc["2013-12-25", "oil_price"] == 98.0
@@ -167,13 +167,13 @@ def test_silver_fills_oil_gaps_but_keeps_the_published_value(local_lake):
 
 def test_silver_records_lineage_to_bronze(local_lake):
     b = ingest(local_lake)
-    m = silver.build()
+    m = silver.build(with_features=False)
     assert m["source"]["bronze_batch"] == b["batch_id"]
 
 
 def test_silver_detects_missing_rows(local_lake):
     ingest(local_lake)
-    m = silver.build()
+    m = silver.build(with_features=False)
     path = local_lake / "lake" / "silver" / m["version"] / "stores.csv.gz"
     pd.read_csv(path).head(1).to_csv(path, index=False, compression="gzip")    # lose a row
     with pytest.raises(ValueError, match="expected 2 rows"):
@@ -189,22 +189,52 @@ def small_features():
                          "sales": [10.12346, 12.0, 7.5], "split": ["train", "train", "test"]})
 
 
-def test_gold_roundtrip_is_ordered_rounded_and_checksummed(local_lake):
-    w = gold.write(small_features(), {"rows_final": 3}, {"silver_version": "s1"})
-    df, manifest = gold.read(w["version"])
+def test_feature_table_roundtrip_is_ordered_rounded_and_checksummed(local_lake):
+    info = feature_table.store("v1", small_features(), {"rows_final": 3})
+    df = feature_table.load("v1", info)
     assert list(df.date.dt.day) == [1, 2, 1]                        # store, family, date order
     assert df.sales.iloc[0] == 12.0 and df.sales.iloc[1] == 10.1235  # 4 decimals, like the CSV copy
-    assert manifest["lineage"] == {"silver_version": "s1"} and manifest["sha256"] == w["sha256"]
+    assert info["rows"] == 3 and len(info["sha256"]) == 64
 
 
-def test_gold_detects_changed_content(local_lake):
-    w = gold.write(small_features(), {}, {})
-    path = local_lake / "lake" / "gold" / w["version"] / "features.csv.gz"
+def test_feature_table_detects_changed_content(local_lake):
+    info = feature_table.store("v1", small_features(), {})
+    path = local_lake / "lake" / "silver" / "v1" / "features.csv.gz"
     df = pd.read_csv(path)
     df.loc[0, "sales"] = 999
     df.to_csv(path, index=False, compression="gzip")
     with pytest.raises(ValueError, match="sha256"):
-        gold.read(w["version"])
+        feature_table.load("v1", info)
+
+
+def test_silver_without_feature_window_has_no_features(local_lake):
+    ingest(local_lake)
+    silver.build(with_features=False)
+    with pytest.raises(FileNotFoundError, match="no feature table"):
+        silver.read_features()
+
+
+def small_results():
+    metrics = {"model": {"mae": 1.0, "rmse": 1.0, "r2": 0.9, "wape": 0.1},
+               "baseline": {"mae": 2.0, "rmse": 2.0, "r2": 0.0, "wape": 0.5},
+               "validation_scores": {"model": {"mae": 1.5}}, "gate": {"passed": True}, "approval": "approved"}
+    preds = pd.DataFrame({"date": ["2017-01-02", "2017-01-01", "2017-01-01"], "store_nbr": [1, 1, 2],
+                          "family": ["DAIRY", "DAIRY", "DAIRY"], "split": ["test", "test", "validation"],
+                          "actual": [10.0, 12.0, 7.0], "predicted": [11.004, 12.5, 6.0], "baseline": [5.0, 5.0, 5.0],
+                          "reference_7day": [9.0, 9.0, 9.0], "abs_error": [1.004, 0.5, 1.0]})
+    return metrics, preds
+
+
+def test_gold_stores_metrics_and_predictions(local_lake):
+    metrics, preds = small_results()
+    gold.write_results("m1", metrics, preds)
+    m = gold.read_metrics()
+    assert m["version"] == "m1" and m["predictions"]["by_split"] == {"test": 2, "validation": 1}
+    assert m["scores"]["test"]["mae"] == 1.0
+    version, rows = gold.query_predictions(split="test", store_nbr=1)
+    assert version == "m1" and [r["date"] for r in rows] == ["2017-01-01", "2017-01-02"]
+    assert rows[1]["predicted"] == 11.0                               # rounded to 2 decimals
+    assert gold.query_predictions(family="BOOKS")[1] == []
 
 
 def test_versions_and_raw_files_are_immutable(local_lake):

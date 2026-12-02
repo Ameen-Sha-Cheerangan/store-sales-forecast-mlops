@@ -1,6 +1,9 @@
 """
-SILVER: typed, validated tables built from one bronze batch. Rows that break a rule are
-quarantined (kept, with the reason), never silently dropped.
+SILVER: the cleaned, preprocessed dataset, built from one bronze batch.
+  1. cleaning: typed, validated tables; rows that break a rule are quarantined (kept, with the
+     reason), never silently dropped; missing values handled (Dec 25 re-inserted, oil gaps filled)
+  2. feature engineering: the leakage-safe model table (`features`, pipeline/feature_table.py)
+     with lags, rolling means, calendar, oil, holiday and store features and the 70/20/10 split
 
     python -m pipeline.silver                  # from the latest bronze batch
     python -m pipeline.silver --batch <id>
@@ -13,6 +16,7 @@ Cosmos `favorita_silver` (BACKEND=local: data/lake/silver/), as tables:
     oil              every calendar day: dcoilwtico (as published), oil_price (gaps filled), oil_filled
     holidays         date, type, locale, locale_name, description, transferred
     quarantine_<t>   rejected rows, as text, + `reason`                              (pk quarantine|<t>)
+    features         the model table: 33 columns incl. target `sales` and `split`    (pk store|<store>)
 plus a manifest (source bronze batch, rules, rows in/out/quarantined, partitions) and a `latest` pointer.
 
 Silver is rebuildable: run it again on the same bronze batch and you get the same tables.
@@ -183,7 +187,7 @@ def partition_key(table: str, df: pd.DataFrame) -> pd.Series:
     return pd.Series(table, index=df.index)
 
 
-def build(batch: str = "latest", progress: bool = False) -> dict:
+def build(batch: str = "latest", progress: bool = False, with_features: bool = True) -> dict:
     """Read one bronze batch from the bronze layer, clean it, write a new silver version. Returns the manifest."""
     batch = lake.latest("bronze") if batch == "latest" else batch
     bronze_manifest = lake.get_manifest("bronze", batch)
@@ -202,6 +206,16 @@ def build(batch: str = "latest", progress: bool = False) -> dict:
             res = {"rows": 0, "partitions": []}
         stored[name] = {"rows": res["rows"], "partitions": res["partitions"]}
     sales = tables["sales"]
+    by_family = {str(k): int(v) for k, v in sales[sales.store_closed_day == 0].family.value_counts().items()}
+
+    # feature engineering on the cleaned tables -> the model table, in the same silver version
+    from pipeline import feature_table
+
+    features_info = None
+    if with_features:
+        features, report = feature_table.build_features(tables, by_family)
+        report["train_csv_rows_in_file"] = bronze_manifest["files"]["train.csv"]["rows"]
+        features_info = feature_table.store(version, features, report, progress=progress)
     manifest = {
         "layer": "silver",
         "version": version,
@@ -213,8 +227,8 @@ def build(batch: str = "latest", progress: bool = False) -> dict:
         "tables": counts,
         "stored": stored,
         # source rows per family (re-inserted closed days excluded), for gold's build report
-        "sales_source_rows_by_family": {str(k): int(v) for k, v in
-                                        sales[sales.store_closed_day == 0].family.value_counts().items()},
+        "sales_source_rows_by_family": by_family,
+        "features": features_info,
     }
     lake.put_manifest("silver", version, manifest)
     lake.set_latest("silver", {"version": version, "bronze_batch": batch, "created_at": manifest["created_at"]})
@@ -274,6 +288,17 @@ def read(version: str = "latest", families: list[str] | None = None, min_date: s
     return tables, manifest
 
 
+def read_features(version: str = "latest") -> tuple[pd.DataFrame, dict]:
+    """The model table of a silver version (checked against its sha256) and the silver manifest."""
+    from pipeline import feature_table
+
+    version = lake.latest("silver") if version == "latest" else version
+    manifest = lake.get_manifest("silver", version)
+    if not manifest.get("features"):
+        raise FileNotFoundError(f"silver {version} has no feature table")
+    return feature_table.load(version, manifest["features"]), manifest
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Build the silver layer from a bronze batch.")
     ap.add_argument("--batch", default="latest")
@@ -283,6 +308,9 @@ def main() -> int:
     for t, c in m["tables"].items():
         extra = f"  +{c['rows_reinserted_closed_days']:,} closed-day rows" if "rows_reinserted_closed_days" in c else ""
         print(f"  {t:13} {c['rows_in']:>10,} in  {c['rows_out']:>10,} out  {c['quarantined']:>5,} quarantined{extra}")
+    f = m["features"]
+    if f:
+        print(f"  {'features':13} {f['rows']:>10,} rows x {len(f['columns'])} columns  sha256 {f['sha256'][:12]}...")
     return 0
 
 

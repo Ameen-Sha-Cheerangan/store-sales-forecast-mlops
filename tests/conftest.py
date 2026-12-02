@@ -31,6 +31,9 @@ os.environ.update({
     "PREDICT_ROLES": "viewer,admin",
     "MODEL_PATH": str(ROOT / "models" / "model.joblib"),
     "METRICS_PATH": str(ROOT / "models" / "metrics.json"),
+    # pipeline runs in tests write here, never into the repo's data/lake or models/
+    "LAKE_DIR": str(Path(tempfile.mkdtemp(prefix="day3-lake-"))),
+    "MODEL_CACHE_DIR": str(Path(tempfile.mkdtemp(prefix="day3-models-"))),
 })
 
 
