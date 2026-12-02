@@ -19,7 +19,7 @@ env:
   PYTHON_VERSION: "3.15"
   # The model must beat DummyRegressor(median) MAE by at least this many percent.
   # Red-run demo: set it to 99 and push; the model tests fail and the merge is blocked.
-  GATE_MIN_IMPROVEMENT_PCT: "99"
+  GATE_MIN_IMPROVEMENT_PCT: "0"
   # The runner has no Azure emulators: tests use BACKEND=local (users.json, models/ folder).
   # The Azure path is tested locally with `pytest -m azure` against Day 2's emulators.
   BACKEND: local
