@@ -11,3 +11,6 @@ store-sales-time-series-forecasting/
 *.zip
 *.pptx
 data/lake/
+
+# personal demo notes
+DEMO_STEPS.txt

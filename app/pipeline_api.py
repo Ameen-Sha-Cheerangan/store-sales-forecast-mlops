@@ -160,7 +160,9 @@ def start_job(request: Request, background: BackgroundTasks, user: dict, step: s
     return {"job_id": job["id"], "step": step, "status": "queued", "status_url": f"/pipeline/jobs/{job['id']}"}
 
 
-async def read_uploads(files: list[UploadFile] | None) -> dict[str, bytes] | None:
+async def read_uploads(files: list[UploadFile | str] | None) -> dict[str, bytes] | None:
+    # Swagger UI sends a text value (e.g. "string" or "") for an empty file picker: that means no upload.
+    files = [f for f in files or [] if not isinstance(f, str)]
     if not files:
         if not get_settings().raw_dir.exists():
             raise HTTPException(400, f"no files uploaded and the server's raw folder {get_settings().raw_dir} "
@@ -189,7 +191,7 @@ async def read_uploads(files: list[UploadFile] | None) -> dict[str, bytes] | Non
 # ---------------------------------------------------------------- endpoints: orchestration
 @router.post("/pipeline/ingest", status_code=202, tags=["pipeline (admin)"])
 async def ingest(request: Request, background: BackgroundTasks,
-                 files: list[UploadFile] | None = File(None, description="the 7 Kaggle CSVs; omit to use the server's raw folder"),
+                 files: list[UploadFile | str] | None = File(None, description="the 7 Kaggle CSVs; omit to use the server's raw folder"),
                  all_rows: bool = Query(False, description="load every raw row, not just the project scope"),
                  user: dict = Depends(admin_only)):
     """Raw CSVs -> Blob `store-sales/raw/<batch>/` -> Cosmos bronze (rows in scope, or all rows, unchanged)."""
@@ -217,7 +219,7 @@ def train_model(request: Request, background: BackgroundTasks, silver_version: s
 
 @router.post("/pipeline/run", status_code=202, tags=["pipeline (admin)"])
 async def run_all(request: Request, background: BackgroundTasks,
-                  files: list[UploadFile] | None = File(None, description="the 7 Kaggle CSVs; omit to use the server's raw folder"),
+                  files: list[UploadFile | str] | None = File(None, description="the 7 Kaggle CSVs; omit to use the server's raw folder"),
                   min_improvement_pct: float = Query(0.0, ge=0, le=100), publish: bool = True,
                   user: dict = Depends(admin_only)):
     """ingest -> silver -> train, in one job."""
