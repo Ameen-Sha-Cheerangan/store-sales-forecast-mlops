@@ -108,7 +108,7 @@ py -3.15 -m venv .venv                     # Linux/macOS: python3.15 -m venv .ve
 python -m pip install -r requirements-dev.txt
 
 # 2. Local Azure: Azurite (Blob) + Cosmos DB emulator. Wait ~1 minute for Cosmos.
-docker compose up -d
+docker compose up -d azurite cosmos        # or run everything in Docker: see "Docker" below
 
 # 3. The raw data (not in the repo; train.csv is over GitHub's 100 MB limit)
 #    Download the 7 CSVs from https://www.kaggle.com/competitions/store-sales-time-series-forecasting/data
@@ -328,6 +328,49 @@ These are deliberate deviations from a literal reading of the assignment, with t
 
 ## Docker
 
+### Everything in Docker Compose
+
+[`docker-compose.yml`](docker-compose.yml) runs the whole project in containers. Every app service uses the same image; only the command differs.
+
+```mermaid
+flowchart LR
+    AZ[("azurite<br/>Blob :10000")]
+    CO[("cosmos<br/>emulator :8081")]
+    IN["init<br/>wait for emulators,<br/>seed the model registry"]
+    API["api<br/>FastAPI :8000"]
+    subgraph P["profile: pipeline (one-shot containers)"]
+        I1["ingest<br/>raw CSV -> Blob -> bronze"] --> S1["silver<br/>clean + features"] --> T1["train<br/>gate -> gold + registry"]
+    end
+    AZ --- IN
+    CO --- IN
+    IN -->|"completed"| API
+    IN -->|"completed"| I1
+```
+
+```bash
+docker compose up -d --build                  # emulators + init + API   -> http://localhost:8000/docs
+docker compose --profile pipeline up train    # ingest -> silver -> train, one container each (~20 min)
+docker compose restart api                    # serve the model the pipeline just published
+docker compose logs -f api                    # follow a service
+docker compose down                           # stop (data stays in the named volumes)
+```
+
+| Service | Command | What it does |
+|---|---|---|
+| `azurite`, `cosmos` | emulator images | Blob Storage and Cosmos DB, with data in named volumes |
+| `init` | `python -m app.stack_init` | waits until both emulators answer; publishes the model baked into the image if the registry is empty, so the API can always start |
+| `api` | `uvicorn app.main:app` | `/predict`, `/gold/*` and `/pipeline/*`. `POST /pipeline/run` runs the pipeline inside this container and reloads the model by itself |
+| `ingest` | `python -m pipeline.bronze --raw /data/raw` | raw CSVs -> Blob `store-sales/raw/<batch>/` -> read back -> Cosmos `favorita_bronze` |
+| `silver` | `python -m pipeline.silver` | bronze -> cleaned tables, quarantine, feature table -> Cosmos `favorita_silver` |
+| `train` | `python train.py --from-silver --upload` | silver -> model + gate -> Cosmos `favorita_gold` + Blob registry |
+
+- The containers reach the emulators by service name (`http://azurite:10000`, `http://cosmos:8081`), not `localhost`.
+- The Kaggle folder `./store-sales-time-series-forecasting` is mounted read-only at `/data/raw`; it is never copied into the image.
+- Ports are the same as the Day 2 data platform's emulators, so stop those first. To reuse their data, add `AZURITE_VOLUME=data_platform_azurite_data` and `COSMOS_VOLUME=data_platform_cosmos_data` to a `.env` file next to the compose file.
+- Set `JWT_SECRET` and `BOOTSTRAP_ADMIN_PASSWORD` in `.env` for anything shared; the defaults are for local development only.
+
+### The image on its own
+
 ```bash
 docker build -t store-sales-api .
 
@@ -399,6 +442,7 @@ store-sales-forecast-mlops/
 │   ├── schemas.py           typed request (one field per feature) and response {prediction}
 │   ├── model.py             loads the model (Blob or models/) + startup checks
 │   ├── registry.py          model registry in Blob Storage + `python -m app.registry`
+│   ├── stack_init.py        Docker Compose start-up: wait for the emulators, seed the model registry
 │   ├── azure_clients.py     Blob Storage and Cosmos DB clients
 │   ├── auth.py, auth_core.py   JWT + PBKDF2 login, role allowlist
 │   ├── users.py             users in Cosmos (or users.json) + `python -m app.users`
@@ -418,7 +462,7 @@ store-sales-forecast-mlops/
 ├── analysis/                family profiling script and its outputs
 ├── tests/                   91 tests (see above), the CI sample, the synthetic raw-data generator
 ├── .github/workflows/quality-gate.yml
-├── docker-compose.yml       Azurite + Cosmos DB emulator
+├── docker-compose.yml       the whole stack: emulators, init, API, and the pipeline steps
 ├── Dockerfile, .dockerignore
 ├── requirements.txt, requirements-dev.txt   pinned packages
 ├── .env.example             every setting, with the emulator defaults

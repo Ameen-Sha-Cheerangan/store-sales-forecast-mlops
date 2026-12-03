@@ -10,6 +10,7 @@ evidence/
 store-sales-time-series-forecasting/
 *.zip
 *.pptx
+*.mp4
 data/lake/
 
 # personal demo notes

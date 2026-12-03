@@ -1,8 +1,38 @@
-# Local Azure for this project: Azurite (Blob Storage) + the Cosmos DB emulator.
-#   docker compose up -d          then wait ~1 minute for Cosmos to be ready
-# Data Explorer: http://localhost:1234   Blob: VS Code Azure extension -> Local Emulator
-# These are the same services and ports as the Day 2 data platform's compose file; if those
-# emulators are already running, use them instead (two copies can't share the ports).
+# The whole project in Docker: local Azure (Azurite + Cosmos DB emulator), the API, and the
+# pipeline steps (raw CSV -> Blob -> bronze -> silver -> train -> gold + model registry).
+# Every app container runs the same image (Dockerfile); only the command differs.
+#
+#   docker compose up -d --build                 emulators + init + API   -> http://localhost:8000/docs
+#   docker compose --profile pipeline up train   ingest -> silver -> train, one container per step (~20 min)
+#   docker compose restart api                   serve the model the pipeline just published
+#   docker compose logs -f api                   follow a service's output
+#   docker compose down                          stop everything (data stays in the volumes)
+#
+# The pipeline can also run from inside the API container: POST /pipeline/run (admin). That reloads
+# the model by itself. Data Explorer: http://localhost:1234   Blob: VS Code Azure extension -> Local Emulator.
+#
+# Ports are the same as the Day 2 data platform's emulators; stop those first (`docker compose stop`
+# in its folder). To keep using Day 2's data, put these two lines in a .env file next to this one:
+#   AZURITE_VOLUME=data_platform_azurite_data
+#   COSMOS_VOLUME=data_platform_cosmos_data
+name: store-sales-forecast
+
+x-app: &app
+  build: .
+  image: store-sales-api:latest
+  environment: &app-env
+    BACKEND: azure
+    AZURE_STORAGE_CONNECTION_STRING: "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://azurite:10000/devstoreaccount1;"
+    COSMOS_ENDPOINT: http://cosmos:8081
+    COSMOS_DATABASE: ${COSMOS_DATABASE:-day2_lab}
+    RAW_DIR: /data/raw
+    JWT_SECRET: ${JWT_SECRET:-dev-only-change-me}   # dev default (the API logs a warning); set a real one
+    BOOTSTRAP_ADMIN_USERNAME: ${BOOTSTRAP_ADMIN_USERNAME:-admin}
+    BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-admin123}
+  volumes:
+    # the 7 Kaggle CSVs, read-only (they are not in the image or the repository)
+    - ./store-sales-time-series-forecasting:/data/raw:ro
+
 services:
   azurite:
     image: mcr.microsoft.com/azure-storage/azurite:latest
@@ -23,6 +53,53 @@ services:
       - cosmos_data:/data
     restart: unless-stopped
 
+  # waits for both emulators; publishes the bundled model if the registry is empty
+  init:
+    <<: *app
+    command: ["python", "-m", "app.stack_init"]
+    depends_on: [azurite, cosmos]
+    restart: "no"
+
+  # serving: /predict, /gold/*, and the pipeline endpoints (/pipeline/*)
+  api:
+    <<: *app
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # ---- pipeline, one container per step (profile "pipeline"; each runs once and exits) ----
+  ingest:   # raw CSVs -> Blob store-sales/raw/<batch>/ -> read back -> Cosmos favorita_bronze
+    <<: *app
+    profiles: [pipeline]
+    command: ["python", "-m", "pipeline.bronze", "--raw", "/data/raw"]
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    restart: "no"
+
+  silver:   # bronze -> cleaning + quarantine + feature table -> Cosmos favorita_silver
+    <<: *app
+    profiles: [pipeline]
+    command: ["python", "-m", "pipeline.silver"]
+    depends_on:
+      ingest:
+        condition: service_completed_successfully
+    restart: "no"
+
+  train:    # silver -> model (70/20/10, gate) -> Cosmos favorita_gold + Blob model registry
+    <<: *app
+    profiles: [pipeline]
+    command: ["python", "train.py", "--from-silver", "--upload", "--out", "/tmp/model"]
+    depends_on:
+      silver:
+        condition: service_completed_successfully
+    restart: "no"
+
 volumes:
   azurite_data:
+    name: ${AZURITE_VOLUME:-store-sales-forecast_azurite_data}
   cosmos_data:
+    name: ${COSMOS_VOLUME:-store-sales-forecast_cosmos_data}
