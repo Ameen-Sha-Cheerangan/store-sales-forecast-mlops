@@ -120,3 +120,13 @@ def test_failed_job_is_recorded(client, headers, pipeline_run):
     assert r.status_code == 202
     job = client.get(r.json()["status_url"], headers=headers["admin"]).json()
     assert job["status"] == "failed" and "does-not-exist" in job["error"]
+
+
+@pytest.mark.parametrize("path", ["/pipeline/ingest", "/pipeline/run"])
+def test_docs_show_file_pickers_for_uploads(client, path):
+    """Swagger UI shows a file picker only for `format: binary`, not a text box."""
+    spec = client.get("/openapi.json").json()
+    ref = spec["paths"][path]["post"]["requestBody"]["content"]["multipart/form-data"]["schema"]["$ref"]
+    files = spec["components"]["schemas"][ref.rsplit("/", 1)[1]]["properties"]["files"]
+    assert files["type"] == "array"
+    assert files["items"] == {"type": "string", "format": "binary"}

@@ -19,6 +19,7 @@ from contextlib import asynccontextmanager
 import numpy as np
 import pandas as pd
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request
+from fastapi.openapi.utils import get_openapi
 
 from app.auth import require_roles
 from app.auth import router as auth_router
@@ -71,6 +72,39 @@ allowed_to_predict = require_roles(*get_settings().predict_roles)
 admin_only = require_roles("admin")
 app.include_router(pipeline_router)
 app.include_router(gold_router(allowed_to_predict))
+
+
+def _file_fields_as_binary(node):
+    """Swagger UI shows a file picker only for `format: binary`. FastAPI's OpenAPI 3.1 schema marks
+    uploads with `contentMediaType` and wraps optional lists in anyOf[..., null], which Swagger shows
+    as a text box. Rewrite those spots so /docs offers real file pickers (the API itself is unchanged)."""
+    if isinstance(node, dict):
+        if node.get("type") == "string" and node.get("contentMediaType") == "application/octet-stream":
+            node.pop("contentMediaType")
+            node["format"] = "binary"
+        options = node.get("anyOf")
+        if options and {"type": "null"} in options:
+            files = [o for o in options if o.get("type") == "array"
+                     and o.get("items", {}).get("contentMediaType") == "application/octet-stream"]
+            if len(files) == 1 and len(options) == 2:
+                node.pop("anyOf")
+                node.update(files[0])
+        for value in node.values():
+            _file_fields_as_binary(value)
+    elif isinstance(node, list):
+        for value in node:
+            _file_fields_as_binary(value)
+
+
+def custom_openapi():
+    if app.openapi_schema is None:
+        schema = get_openapi(title=app.title, version=app.version, description=app.description, routes=app.routes)
+        _file_fields_as_binary(schema)
+        app.openapi_schema = schema
+    return app.openapi_schema
+
+
+app.openapi = custom_openapi
 
 
 def get_model(request: Request) -> LoadedModel:
