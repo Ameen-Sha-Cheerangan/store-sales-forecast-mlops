@@ -1,6 +1,6 @@
 """Profile the 33 product families in train.csv and size the training set.
 
-Usage (from the "day 3" folder):
+Usage (from the repository root):
     python analysis/family_analysis.py
     python analysis/family_analysis.py --data store-sales-time-series-forecasting --out analysis/out
 
