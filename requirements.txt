@@ -12,3 +12,5 @@ joblib==1.6.0
 azure-storage-blob==12.31.1
 azure-cosmos==4.17.1
 azure-core==1.41.0
+# Monitoring: /metrics for Prometheus, Pushgateway pushes from the pipeline steps
+prometheus-client==0.26.0

@@ -115,10 +115,12 @@ def test_compose_runs_the_whole_pipeline():
     if out.returncode != 0:
         pytest.fail(out.stderr)
     services = json.loads(out.stdout)["services"]
-    assert {"azurite", "cosmos", "init", "api", "ingest", "silver", "train"} <= set(services)
+    assert {"azurite", "cosmos", "init", "api", "ingest", "silver", "train",
+            "pushgateway", "prometheus", "grafana"} <= set(services)
     for name, needs in {"api": "init", "ingest": "init", "silver": "ingest", "train": "silver"}.items():
         assert services[name]["depends_on"][needs]["condition"] == "service_completed_successfully"
     for name in ("init", "api", "ingest", "silver", "train"):
         env = services[name]["environment"]
         assert env["COSMOS_ENDPOINT"] == "http://cosmos:8081"
         assert "BlobEndpoint=http://azurite:10000/" in env["AZURE_STORAGE_CONNECTION_STRING"]
+        assert env["PUSHGATEWAY_URL"] == "http://pushgateway:9091"

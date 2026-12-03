@@ -27,6 +27,7 @@ Built for Day 3 ("Model Serving and CI Quality Gates") of an MLOps course, on to
 - [Results](#results)
 - [Scope and design choices](#scope-and-design-choices)
 - [Docker](#docker)
+- [Monitoring (Prometheus + Grafana)](#monitoring-prometheus--grafana)
 - [Tests](#tests)
 - [CI (GitHub Actions)](#ci-github-actions)
 - [Repository layout](#repository-layout)
@@ -421,12 +422,51 @@ docker run --rm -p 8000:8000 -e BACKEND=local -e JWT_SECRET=<long-random-string>
 
 It runs as a non-root user and has a health check. An allowlist `.dockerignore` keeps out the data, `.env`, `users.json` and any secrets. The emulator key above is the public, documented default.
 
+## Monitoring (Prometheus + Grafana)
+
+Docker Compose also starts the monitoring stack. Nothing has to be clicked: the Grafana data source and dashboard are provisioned from [`monitoring/`](monitoring/).
+
+| Service | URL | Role |
+|---|---|---|
+| `prometheus` | http://localhost:9090 | scrapes the API's `/metrics` and the Pushgateway every 10 s, keeps 15 days |
+| `pushgateway` | http://localhost:9091 | the pipeline containers run once and exit, so each pushes its outcome here when it finishes |
+| `grafana` | http://localhost:3000 | dashboard **Store Sales Forecast** (home page). Anonymous viewing is on; `admin` / `admin` to edit (set `GRAFANA_ADMIN_PASSWORD` in `.env`) |
+
+```mermaid
+flowchart LR
+    API["api<br/>GET /metrics"] -->|scraped every 10 s| PR[("Prometheus")]
+    I["ingest"] -->|push on exit| PG["Pushgateway"]
+    S["silver"] -->|push on exit| PG
+    T["train"] -->|push on exit| PG
+    PG -->|scraped| PR
+    PR --> G["Grafana<br/>Store Sales Forecast"]
+```
+
+**What is measured**
+
+| Metric | From | Meaning |
+|---|---|---|
+| `store_sales_model_info{version}`, `_test_mae`, `_baseline_mae`, `_r2`, `_forecast_accuracy_pct`, `_gate_passed` | API | the model being served, read at scrape time, so a reload after training shows at once |
+| `store_sales_http_requests_total{method,route,status}` | API | traffic and errors per route (route templates such as `/pipeline/jobs/{job_id}`, never raw paths) |
+| `store_sales_http_request_duration_seconds` | API | latency histogram, for p95 per route |
+| `store_sales_predictions_total{family}`, `store_sales_prediction_units{family}` | API | forecasts served and the values returned |
+| `store_sales_api_pipeline_jobs_total{step,status}`, `_duration_seconds` | API | pipeline jobs run through `/pipeline/*` |
+| `store_sales_pipeline_step_success{step}`, `_duration_seconds`, `_last_run_timestamp_seconds`, `_last_success_timestamp_seconds` | Pushgateway | each `ingest` / `silver` / `train` container's last run |
+
+**The dashboard** has four rows:
+- **Serving model:** version, test MAE vs baseline MAE, forecast accuracy, R², gate PASSED/FAILED.
+- **API traffic:** requests/s and p95 latency per route, responses by status, and refused requests (401, 403, 409, 422).
+- **Predictions:** forecasts served, forecasts per minute and average forecast per family.
+- **Pipeline:** last outcome, duration and time since last success of each step, and jobs run through the API.
+
+`/metrics` needs no token so Prometheus can scrape it; it is published on 127.0.0.1 only, like every port in the compose file. A failed push never fails a pipeline step. To change a panel, edit [`monitoring/build_dashboard.py`](monitoring/build_dashboard.py) and run it; a test checks the JSON matches.
+
 ## Tests
 
 ```bash
-pytest              # 74 tests, ~2 min, no Docker or Azure needed (BACKEND=local)
+pytest              # 92 tests, ~2 min, no Docker or Azure needed (BACKEND=local)
 pytest -m azure     # 12 tests against the emulators, incl. the full pipeline through the API
-pytest -m docker    # 5 tests: builds the image and calls the running container
+pytest -m docker    # 6 tests: builds the image, calls the running container, checks the compose file
 ```
 
 | Group | What it proves | File |
@@ -437,7 +477,8 @@ pytest -m docker    # 5 tests: builds the image and calls the running container
 | API + RBAC | 200 / 401 / 403 / 422, schema = features | `tests/test_api.py`, `tests/test_auth.py` |
 | Pipeline API | upload 7 synthetic CSVs → ingest → silver → train → gold → served; `/gold/*` queries; admin only; failed jobs recorded | `tests/test_pipeline_api.py`, `tests/synthetic.py` |
 | Azure | Blob raw files + registry, Cosmos layers, users, prediction log, the full pipeline through the API | `tests/test_azure.py` |
-| Docker | image builds, model inside, no secrets, non-root, the container predicts | `tests/test_docker.py` |
+| Docker | image builds, model inside, no secrets, non-root, the container predicts; compose order and settings | `tests/test_docker.py` |
+| Monitoring | `/metrics` counts requests and predictions, describes the serving model, uses route templates; pushes from the pipeline steps (and a dead Pushgateway never fails a step); dashboard queries only real metrics | `tests/test_monitoring.py` |
 
 ## CI (GitHub Actions)
 
@@ -473,6 +514,7 @@ store-sales-forecast-mlops/
 │   ├── model.py             loads the model (Blob or models/) + startup checks
 │   ├── registry.py          model registry in Blob Storage + `python -m app.registry`
 │   ├── stack_init.py        Docker Compose start-up: wait for the emulators, seed the model registry
+│   ├── metrics.py           Prometheus metrics + GET /metrics
 │   ├── azure_clients.py     Blob Storage and Cosmos DB clients
 │   ├── auth.py, auth_core.py   JWT + PBKDF2 login, role allowlist
 │   ├── users.py             users in Cosmos (or users.json) + `python -m app.users`
@@ -485,14 +527,16 @@ store-sales-forecast-mlops/
 │   ├── feature_table.py     feature engineering (the only feature code) + store/load with sha256
 │   ├── gold.py              gold results: metrics + validation/test predictions, and the /gold queries
 │   ├── features.py          feature lists + target: the contract shared by train.py and the API
-│   └── build_dataset.py     local wrapper: raw -> cleaned + features (in memory) -> data/features/
+│   ├── build_dataset.py     local wrapper: raw -> cleaned + features (in memory) -> data/features/
+│   └── telemetry.py         pipeline steps push their outcome to the Pushgateway
 ├── train.py                 silver features -> model (70/20/10, gate, lineage) -> gold results (+ Blob)
 ├── models/                  the committed model.joblib + metrics.json (used by tests and the image)
 ├── data/features/           local copy of the model table + build report
 ├── analysis/                family profiling script and its outputs
-├── tests/                   91 tests (see above), the CI sample, the synthetic raw-data generator
+├── monitoring/              prometheus.yml, Grafana provisioning + dashboard, build_dashboard.py
+├── tests/                   110 tests (see above), the CI sample, the synthetic raw-data generator
 ├── .github/workflows/quality-gate.yml
-├── docker-compose.yml       the whole stack: emulators, init, API, and the pipeline steps
+├── docker-compose.yml       the whole stack: emulators, init, API, pipeline steps, Prometheus, Grafana
 ├── Dockerfile, .dockerignore
 ├── requirements.txt, requirements-dev.txt   pinned packages
 ├── .env.example             every setting, with the emulator defaults

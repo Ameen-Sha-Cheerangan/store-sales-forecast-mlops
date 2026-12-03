@@ -317,4 +317,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from pipeline.telemetry import run_step
+
+    sys.exit(run_step("train", main))     # pushes the outcome to the Pushgateway if configured

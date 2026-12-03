@@ -1,4 +1,5 @@
 -r requirements.txt
 # tests
 pytest==9.2.0
+pyyaml==6.0.4            # tests read the Prometheus/Grafana YAML
 httpx==0.29.0

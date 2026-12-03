@@ -123,6 +123,7 @@ def run_job(app, job: dict, payloads: dict[str, bytes] | None) -> None:
     """Runs in the background: executes the step(s), records the outcome on the job."""
     job.update(status="running", started_at=_now())
     save_job(job)
+    started = time.monotonic()
     try:
         p = job["params"]
         result = {}
@@ -141,6 +142,9 @@ def run_job(app, job: dict, payloads: dict[str, bytes] | None) -> None:
                    traceback=traceback.format_exc(limit=3)[-2000:])
     finally:
         job["finished_at"] = _now()
+        from app.metrics import record_job
+
+        record_job(job["step"], job["status"], time.monotonic() - started)
         save_job(job)
         _lock.release()
 

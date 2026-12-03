@@ -1,0 +1,10 @@
+# Load every dashboard JSON in /var/lib/grafana/dashboards at start-up.
+apiVersion: 1
+providers:
+  - name: store-sales
+    folder: Store Sales
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards

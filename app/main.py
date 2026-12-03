@@ -25,6 +25,7 @@ from app.auth import require_roles
 from app.auth import router as auth_router
 from app.pipeline_api import gold_router
 from app.pipeline_api import router as pipeline_router
+from app import metrics as app_metrics
 from app.config import DEV_JWT_SECRET, get_settings
 from app.model import LoadedModel, load_configured_model
 from app.schemas import PredictRequest, PredictResponse
@@ -72,6 +73,7 @@ allowed_to_predict = require_roles(*get_settings().predict_roles)
 admin_only = require_roles("admin")
 app.include_router(pipeline_router)
 app.include_router(gold_router(allowed_to_predict))
+app_metrics.install(app)          # GET /metrics for Prometheus + request timing
 
 
 def _upload_fields_as_file_pickers(schema: dict) -> None:
@@ -165,6 +167,7 @@ def predict(
     row = pd.DataFrame([features])[FEATURES]
     # Sales can't be negative; expm1 of a small negative log prediction can be.
     value = round(float(np.clip(model.pipeline.predict(row)[0], 0, None)), 2)
+    app_metrics.record_prediction(features["family"], value)
     if get_settings().azure:
         background.add_task(log_prediction, {
             "id": str(uuid.uuid4()),
