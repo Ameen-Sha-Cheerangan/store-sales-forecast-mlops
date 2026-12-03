@@ -2,9 +2,12 @@
 # pipeline steps (raw CSV -> Blob -> bronze -> silver -> train -> gold + model registry).
 # Every app container runs the same image (Dockerfile); only the command differs.
 #
-#   docker compose up -d --build                 emulators + init + API   -> http://localhost:8000/docs
-#   docker compose --profile pipeline up train   ingest -> silver -> train, one container per step (~20 min)
+#   docker compose up -d --build                 emulators -> init -> ingest -> silver -> train, and the API
+#                                                (API at http://localhost:8000/docs as soon as init is done;
+#                                                 the pipeline takes ~15-20 min on the emulators)
+#   docker compose ps -a                         ingest / silver / train show "Exited (0)" when done
 #   docker compose restart api                   serve the model the pipeline just published
+#   docker compose up -d api                     start only emulators + init + API (no pipeline run)
 #   docker compose logs -f api                   follow a service's output
 #   docker compose down                          stop everything (data stays in the volumes)
 #
@@ -70,10 +73,10 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
 
-  # ---- pipeline, one container per step (profile "pipeline"; each runs once and exits) ----
+  # ---- pipeline: one container per step, started automatically after init; each runs once and exits.
+  # Every `docker compose up` runs it again: a new raw batch and new bronze/silver/gold versions.
   ingest:   # raw CSVs -> Blob store-sales/raw/<batch>/ -> read back -> Cosmos favorita_bronze
     <<: *app
-    profiles: [pipeline]
     command: ["python", "-m", "pipeline.bronze", "--raw", "/data/raw"]
     depends_on:
       init:
@@ -82,7 +85,6 @@ services:
 
   silver:   # bronze -> cleaning + quarantine + feature table -> Cosmos favorita_silver
     <<: *app
-    profiles: [pipeline]
     command: ["python", "-m", "pipeline.silver"]
     depends_on:
       ingest:
@@ -91,7 +93,6 @@ services:
 
   train:    # silver -> model (70/20/10, gate) -> Cosmos favorita_gold + Blob model registry
     <<: *app
-    profiles: [pipeline]
     command: ["python", "train.py", "--from-silver", "--upload", "--out", "/tmp/model"]
     depends_on:
       silver:

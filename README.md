@@ -338,7 +338,7 @@ flowchart LR
     CO[("cosmos<br/>emulator :8081")]
     IN["init<br/>wait for emulators,<br/>seed the model registry"]
     API["api<br/>FastAPI :8000"]
-    subgraph P["profile: pipeline (one-shot containers)"]
+    subgraph P["pipeline (one-shot containers, start after init)"]
         I1["ingest<br/>raw CSV -> Blob -> bronze"] --> S1["silver<br/>clean + features"] --> T1["train<br/>gate -> gold + registry"]
     end
     AZ --- IN
@@ -348,9 +348,11 @@ flowchart LR
 ```
 
 ```bash
-docker compose up -d --build                  # emulators + init + API   -> http://localhost:8000/docs
-docker compose --profile pipeline up train    # ingest -> silver -> train, one container each (~20 min)
+docker compose up -d --build                  # emulators -> init -> ingest -> silver -> train, plus the API
+docker compose ps -a                          # ingest/silver/train: "Exited (0)" when done (~15-20 min)
+docker compose logs -f ingest silver train    # watch the pipeline
 docker compose restart api                    # serve the model the pipeline just published
+docker compose up -d api                      # only emulators + init + API, without a pipeline run
 docker compose logs -f api                    # follow a service
 docker compose down                           # stop (data stays in the named volumes)
 ```

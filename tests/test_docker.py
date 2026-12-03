@@ -111,7 +111,7 @@ def test_compose_runs_the_whole_pipeline():
     """docker-compose.yml: emulators, init, API, and the ingest -> silver -> train chain in that order."""
     if shutil.which("docker") is None:
         pytest.skip("docker not installed")
-    out = docker("compose", "--profile", "pipeline", "config", "--format", "json", check=False)
+    out = docker("compose", "config", "--format", "json", check=False)   # no profile: the pipeline runs by default
     if out.returncode != 0:
         pytest.fail(out.stderr)
     services = json.loads(out.stdout)["services"]
