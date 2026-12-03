@@ -369,6 +369,34 @@ docker compose down                           # stop (data stays in the named vo
 - Ports are the same as the Day 2 data platform's emulators, so stop those first. To reuse their data, add `AZURITE_VOLUME=data_platform_azurite_data` and `COSMOS_VOLUME=data_platform_cosmos_data` to a `.env` file next to the compose file.
 - Set `JWT_SECRET` and `BOOTSTRAP_ADMIN_PASSWORD` in `.env` for anything shared; the defaults are for local development only.
 
+### The reference architecture, container by container
+
+The architecture from class: the client's data goes to Blob, then one Docker container per stage moves it through bronze, silver and gold, and the model weights are served for prediction. The compose services map onto it one to one:
+
+```mermaid
+flowchart LR
+    C["Client<br/>7 Kaggle CSVs"] -->|data| B[("Blob<br/>store-sales/raw/&lt;batch&gt;/")]
+    B --> D1["Docker 1<br/>ingest"]
+    D1 --> BR[("Bronze<br/>favorita_bronze")]
+    BR -.-> D2["Docker 2<br/>silver"]
+    D2 --> SI[("Silver<br/>favorita_silver")]
+    SI -.-> D3["Docker 3<br/>train (ML)"]
+    D3 --> GO[("Gold<br/>favorita_gold")]
+    D3 -->|"model weights<br/>(Blob registry)"| P["predict<br/>api container"]
+    D1 -. "completes, then" .-> D2
+    D2 -. "completes, then" .-> D3
+```
+
+| Architecture | Compose service | Reads | Writes |
+|---|---|---|---|
+| Client → data → Blob | `ingest` (landing step), or `POST /pipeline/ingest` with uploads | the 7 CSVs | Blob `store-sales/raw/<batch>/`, byte for byte |
+| Docker 1 → Bronze | `ingest` | the files **back from Blob** | Cosmos `favorita_bronze` |
+| Docker 2 → Silver | `silver` | Cosmos bronze | Cosmos `favorita_silver` (clean tables, quarantine, features) |
+| Docker 3 → ML → Gold | `train` | Cosmos silver | Cosmos `favorita_gold` (metrics + validation/test predictions) |
+| Model weights → predict | `train` → `api` | Blob `models/<version>/model.joblib` | `/predict` responses, logged to Cosmos `predictions` |
+
+Each container starts only after the previous one has finished successfully (`depends_on: condition: service_completed_successfully`). In this project the landing of the client's files and the bronze load run in the same `ingest` container: it uploads the CSVs to Blob, then loads bronze from the copy in Blob, never from the local files.
+
 ### The image on its own
 
 ```bash
