@@ -74,32 +74,22 @@ app.include_router(pipeline_router)
 app.include_router(gold_router(allowed_to_predict))
 
 
-def _file_fields_as_binary(node):
-    """Swagger UI shows a file picker only for `format: binary`. FastAPI's OpenAPI 3.1 schema marks
-    uploads with `contentMediaType` and wraps optional lists in anyOf[..., null], which Swagger shows
-    as a text box. Rewrite those spots so /docs offers real file pickers (the API itself is unchanged)."""
-    if isinstance(node, dict):
-        if node.get("type") == "string" and node.get("contentMediaType") == "application/octet-stream":
-            node.pop("contentMediaType")
-            node["format"] = "binary"
-        options = node.get("anyOf")
-        if options and {"type": "null"} in options:
-            files = [o for o in options if o.get("type") == "array"
-                     and o.get("items", {}).get("contentMediaType") == "application/octet-stream"]
-            if len(files) == 1 and len(options) == 2:
-                node.pop("anyOf")
-                node.update(files[0])
-        for value in node.values():
-            _file_fields_as_binary(value)
-    elif isinstance(node, list):
-        for value in node:
-            _file_fields_as_binary(value)
+def _upload_fields_as_file_pickers(schema: dict) -> None:
+    """Swagger UI shows a file picker only for `format: binary`. FastAPI's OpenAPI 3.1 schema describes
+    the optional `files` upload (list[UploadFile | str] | None) as nested anyOf/contentMediaType, which
+    Swagger shows as a text box. Describe it as a plain list of files; the endpoints are unchanged."""
+    for name, body in schema.get("components", {}).get("schemas", {}).items():
+        field = body.get("properties", {}).get("files") if name.startswith("Body_") else None
+        if field is not None:
+            body["properties"]["files"] = {"title": field.get("title", "Files"),
+                                           "description": field.get("description", ""),
+                                           "type": "array", "items": {"type": "string", "format": "binary"}}
 
 
 def custom_openapi():
     if app.openapi_schema is None:
         schema = get_openapi(title=app.title, version=app.version, description=app.description, routes=app.routes)
-        _file_fields_as_binary(schema)
+        _upload_fields_as_file_pickers(schema)
         app.openapi_schema = schema
     return app.openapi_schema
 

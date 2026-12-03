@@ -130,3 +130,20 @@ def test_docs_show_file_pickers_for_uploads(client, path):
     files = spec["components"]["schemas"][ref.rsplit("/", 1)[1]]["properties"]["files"]
     assert files["type"] == "array"
     assert files["items"] == {"type": "string", "format": "binary"}
+
+
+@pytest.mark.parametrize("placeholder", ["string", ""])
+def test_empty_swagger_file_picker_means_no_upload(client, headers, placeholder, monkeypatch, tmp_path):
+    """Swagger sends a text value for an empty picker; it must not be treated as a bad upload (422)."""
+    import dataclasses
+
+    from app import pipeline_api
+
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    monkeypatch.setattr(pipeline_api, "start_job", lambda *a, **k: {"job_id": "x", "source": a[4]["source"]})
+    settings = dataclasses.replace(pipeline_api.get_settings(), raw_dir=raw)
+    monkeypatch.setattr(pipeline_api, "get_settings", lambda: settings)
+    r = client.post("/pipeline/ingest", headers=headers["admin"], data={"files": placeholder})
+    assert r.status_code == 202, r.text
+    assert r.json()["source"] == str(raw)
